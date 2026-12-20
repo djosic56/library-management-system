@@ -30,8 +30,8 @@ try {
 			LEFT JOIN status s ON b.id_status = s.id
 			LEFT JOIN formating f ON b.id_formating = f.id
 			LEFT JOIN book_author ba ON b.id = ba.id_book
-			LEFT JOIN author a ON ba.id_author = a.id AND a.deleted_at IS NULL
-			WHERE b.deleted_at IS NULL";
+			LEFT JOIN author a ON ba.id_author = a.id
+			WHERE 1=1";
 	
 	if ($search_title) {
 		$sql .= " AND b.title LIKE ?";
