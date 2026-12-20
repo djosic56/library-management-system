@@ -4,6 +4,7 @@ namespace App\Repositories;
 
 use App\Models\Book;
 use App\Contracts\BookRepositoryInterface;
+use App\Helpers\ValidationHelper;
 use PDO;
 
 /**
@@ -13,6 +14,52 @@ use PDO;
 class BookRepository extends Repository implements BookRepositoryInterface
 {
     protected string $table = 'book';
+
+    /**
+     * Append the search/filter conditions shared by the list, count and export queries.
+     * Title and author searches match any substring, case-insensitively.
+     * The author search matches first name, last name or the full name in
+     * either order, and uses EXISTS so the authors column still lists all
+     * authors of a matching book.
+     */
+    private function applyFilters(
+        string &$sql,
+        array &$params,
+        ?string $searchTitle,
+        ?string $searchAuthor,
+        ?int $filterStatus,
+        ?int $filterInvoice
+    ): void {
+        $searchTitle = trim((string) $searchTitle);
+        $searchAuthor = trim((string) $searchAuthor);
+
+        if ($searchTitle !== '') {
+            $sql .= " AND b.title LIKE ?";
+            $params[] = ValidationHelper::likeContains($searchTitle);
+        }
+
+        if ($searchAuthor !== '') {
+            $sql .= " AND EXISTS (
+                        SELECT 1 FROM book_author fba
+                        JOIN author fa ON fa.id = fba.id_author
+                        WHERE fba.id_book = b.id
+                          AND (CONCAT_WS(' ', fa.fname, fa.name) LIKE ?
+                               OR CONCAT_WS(' ', fa.name, fa.fname) LIKE ?))";
+            $pattern = ValidationHelper::likeContains($searchAuthor);
+            $params[] = $pattern;
+            $params[] = $pattern;
+        }
+
+        if ($filterStatus !== null) {
+            $sql .= " AND b.id_status = ?";
+            $params[] = $filterStatus;
+        }
+
+        if ($filterInvoice !== null) {
+            $sql .= " AND b.invoice = ?";
+            $params[] = $filterInvoice;
+        }
+    }
 
     /**
      * Get books with filters and pagination
@@ -42,26 +89,7 @@ class BookRepository extends Repository implements BookRepositoryInterface
                 LEFT JOIN author a ON ba.id_author = a.id
                 WHERE 1=1";
 
-        if ($searchTitle) {
-            $sql .= " AND b.title LIKE ?";
-            $params[] = "%$searchTitle%";
-        }
-
-        if ($searchAuthor) {
-            $sql .= " AND (a.fname LIKE ? OR a.name LIKE ?)";
-            $params[] = "%$searchAuthor%";
-            $params[] = "%$searchAuthor%";
-        }
-
-        if ($filterStatus !== null) {
-            $sql .= " AND b.id_status = ?";
-            $params[] = $filterStatus;
-        }
-
-        if ($filterInvoice !== null) {
-            $sql .= " AND b.invoice = ?";
-            $params[] = $filterInvoice;
-        }
+        $this->applyFilters($sql, $params, $searchTitle, $searchAuthor, $filterStatus, $filterInvoice);
 
         $sql .= " GROUP BY b.id";
 
@@ -97,37 +125,47 @@ class BookRepository extends Repository implements BookRepositoryInterface
     ): int {
         $params = [];
 
-        $sql = "SELECT COUNT(DISTINCT b.id) as total
-                FROM book b
-                LEFT JOIN book_author ba ON b.id = ba.id_book
-                LEFT JOIN author a ON ba.id_author = a.id
-                WHERE 1=1";
+        $sql = "SELECT COUNT(*) FROM book b WHERE 1=1";
 
-        if ($searchTitle) {
-            $sql .= " AND b.title LIKE ?";
-            $params[] = "%$searchTitle%";
-        }
-
-        if ($searchAuthor) {
-            $sql .= " AND (a.fname LIKE ? OR a.name LIKE ?)";
-            $params[] = "%$searchAuthor%";
-            $params[] = "%$searchAuthor%";
-        }
-
-        if ($filterStatus !== null) {
-            $sql .= " AND b.id_status = ?";
-            $params[] = $filterStatus;
-        }
-
-        if ($filterInvoice !== null) {
-            $sql .= " AND b.invoice = ?";
-            $params[] = $filterInvoice;
-        }
+        $this->applyFilters($sql, $params, $searchTitle, $searchAuthor, $filterStatus, $filterInvoice);
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
 
         return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * Get all books matching the filters, for CSV export (no pagination)
+     */
+    public function getBooksForExport(
+        ?string $searchTitle = null,
+        ?string $searchAuthor = null,
+        ?int $filterStatus = null,
+        ?int $filterInvoice = null
+    ): array {
+        $params = [];
+
+        $sql = "SELECT b.id, b.title, b.pages, b.date_start, b.date_finish,
+                       s.name as status_name,
+                       f.shortname as format_shortname,
+                       b.invoice, b.note, b.inserted, b.changed,
+                       COALESCE(GROUP_CONCAT(CONCAT(a.fname, ' ', a.name) ORDER BY ba.id_author SEPARATOR ', '), '') as authors
+                FROM book b
+                LEFT JOIN status s ON b.id_status = s.id
+                LEFT JOIN formating f ON b.id_formating = f.id
+                LEFT JOIN book_author ba ON b.id = ba.id_book
+                LEFT JOIN author a ON ba.id_author = a.id
+                WHERE 1=1";
+
+        $this->applyFilters($sql, $params, $searchTitle, $searchAuthor, $filterStatus, $filterInvoice);
+
+        $sql .= " GROUP BY b.id ORDER BY b.id DESC";
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
+
+        return $stmt->fetchAll();
     }
 
     /**

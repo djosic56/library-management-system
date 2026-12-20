@@ -11,54 +11,13 @@ $filter_status = trim($_GET['filter_status'] ?? '');
 $filter_invoice = trim($_GET['filter_invoice'] ?? '');
 
 try {
-	// Build query with filters (same as books.php but without pagination)
-	$params = [];
-	$sql = "SELECT 
-				b.id,
-				b.title,
-				b.pages,
-				b.date_start,
-				b.date_finish,
-				s.name as status_name,
-				f.shortname as format_shortname,
-				b.invoice,
-				b.note,
-				b.inserted,
-				b.changed,
-				GROUP_CONCAT(CONCAT(a.fname, ' ', a.name) SEPARATOR ', ') as authors
-			FROM book b
-			LEFT JOIN status s ON b.id_status = s.id
-			LEFT JOIN formating f ON b.id_formating = f.id
-			LEFT JOIN book_author ba ON b.id = ba.id_book
-			LEFT JOIN author a ON ba.id_author = a.id
-			WHERE 1=1";
-	
-	if ($search_title) {
-		$sql .= " AND b.title LIKE ?";
-		$params[] = "%$search_title%";
-	}
-	
-	if ($search_author) {
-		$sql .= " AND (a.fname LIKE ? OR a.name LIKE ?)";
-		$params[] = "%$search_author%";
-		$params[] = "%$search_author%";
-	}
-	
-	if ($filter_status !== '') {
-		$sql .= " AND b.id_status = ?";
-		$params[] = (int)$filter_status;
-	}
-	
-	if ($filter_invoice !== '') {
-		$sql .= " AND b.invoice = ?";
-		$params[] = (int)$filter_invoice;
-	}
-	
-	$sql .= " GROUP BY b.id ORDER BY b.id DESC";
-	
-	$stmt = $pdo->prepare($sql);
-	$stmt->execute($params);
-	$books = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	// Same filters as books.php, without pagination
+	$books = getBookService()->getBooksForExport(
+		$search_title,
+		$search_author,
+		$filter_status !== '' ? (int)$filter_status : null,
+		$filter_invoice !== '' ? (int)$filter_invoice : null
+	);
 	
 	// Generate filename with timestamp
 	$filename = 'books_export_' . date('Y-m-d_H-i-s') . '.csv';
@@ -115,7 +74,7 @@ try {
 	$filter_desc = [];
 	if ($search_title) $filter_desc[] = "title:$search_title";
 	if ($search_author) $filter_desc[] = "author:$search_author";
-	if ($filter_status) $filter_desc[] = "status:$filter_status";
+	if ($filter_status !== '') $filter_desc[] = "status:$filter_status";
 	if ($filter_invoice !== '') $filter_desc[] = "invoice:$filter_invoice";
 	
 	$details = count($books) . ' books exported';

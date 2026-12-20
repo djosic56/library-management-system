@@ -145,11 +145,12 @@ try {
 	$params = [];
 	
 	if ($search) {
-		$where .= " AND (username LIKE ? OR name LIKE ? OR fname LIKE ? OR email LIKE ?)";
-		$params[] = "%$search%";
-		$params[] = "%$search%";
-		$params[] = "%$search%";
-		$params[] = "%$search%";
+		$where .= " AND (username LIKE ? OR CONCAT_WS(' ', fname, name) LIKE ? OR CONCAT_WS(' ', name, fname) LIKE ? OR email LIKE ?)";
+		$search_pattern = \App\Helpers\ValidationHelper::likeContains($search);
+		$params[] = $search_pattern;
+		$params[] = $search_pattern;
+		$params[] = $search_pattern;
+		$params[] = $search_pattern;
 	}
 	
 	$sql = "SELECT id, username, level, name, fname, email, inserted FROM users $where ORDER BY $sort_by $sort_order LIMIT ? OFFSET ?";

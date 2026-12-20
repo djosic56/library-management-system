@@ -33,6 +33,16 @@ interface BookRepositoryInterface extends RepositoryInterface
     ): int;
 
     /**
+     * Get all books matching the filters (no pagination)
+     */
+    public function getBooksForExport(
+        ?string $searchTitle = null,
+        ?string $searchAuthor = null,
+        ?int $filterStatus = null,
+        ?int $filterInvoice = null
+    ): array;
+
+    /**
      * Find book with authors
      */
     public function findWithAuthors(int $bookId): ?array;

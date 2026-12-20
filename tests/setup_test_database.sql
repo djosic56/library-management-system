@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS `author` (
   `fname` varchar(100) DEFAULT NULL,
   `name` varchar(100) NOT NULL,
   `email` varchar(255) DEFAULT NULL,
+  `inserted` timestamp NOT NULL DEFAULT current_timestamp(),
+  `changed` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -52,6 +54,8 @@ CREATE TABLE IF NOT EXISTS `book` (
   `id_formating` int(11) DEFAULT NULL,
   `invoice` tinyint(1) DEFAULT 0,
   `note` text DEFAULT NULL,
+  `inserted` timestamp NOT NULL DEFAULT current_timestamp(),
+  `changed` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `id_status` (`id_status`),
   KEY `id_formating` (`id_formating`),

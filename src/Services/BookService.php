@@ -68,6 +68,23 @@ class BookService implements BookServiceInterface
     }
 
     /**
+     * Get all books matching the filters, for CSV export
+     */
+    public function getBooksForExport(
+        ?string $searchTitle = null,
+        ?string $searchAuthor = null,
+        ?int $filterStatus = null,
+        ?int $filterInvoice = null
+    ): array {
+        return $this->bookRepository->getBooksForExport(
+            $searchTitle,
+            $searchAuthor,
+            $filterStatus,
+            $filterInvoice
+        );
+    }
+
+    /**
      * Get book by ID
      */
     public function getBook(int $bookId): ?array

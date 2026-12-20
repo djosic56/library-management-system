@@ -31,7 +31,7 @@ try {
 	
 	if ($filter_user) {
 		$where[] = "u.username LIKE ?";
-		$params[] = "%$filter_user%";
+		$params[] = \App\Helpers\ValidationHelper::likeContains($filter_user);
 	}
 	
 	$where_clause = !empty($where) ? "WHERE " . implode(" AND ", $where) : "";

@@ -3,6 +3,7 @@
 namespace App\Repositories;
 
 use App\Contracts\AuthorRepositoryInterface;
+use App\Helpers\ValidationHelper;
 use PDO;
 
 /**
@@ -33,11 +34,12 @@ class AuthorRepository extends Repository implements AuthorRepositoryInterface
                 LEFT JOIN book b ON ba.id_book = b.id
                 WHERE 1=1";
 
-        if ($search) {
-            $sql .= " AND (a.name LIKE ? OR a.fname LIKE ? OR a.email LIKE ?)";
-            $params[] = "%$search%";
-            $params[] = "%$search%";
-            $params[] = "%$search%";
+        if ($search !== null && trim($search) !== '') {
+            $sql .= " AND (CONCAT_WS(' ', a.fname, a.name) LIKE ? OR CONCAT_WS(' ', a.name, a.fname) LIKE ? OR a.email LIKE ?)";
+            $pattern = ValidationHelper::likeContains($search);
+            $params[] = $pattern;
+            $params[] = $pattern;
+            $params[] = $pattern;
         }
 
         $sql .= " GROUP BY a.id";
@@ -71,11 +73,12 @@ class AuthorRepository extends Repository implements AuthorRepositoryInterface
         $params = [];
         $sql = "SELECT COUNT(*) FROM author WHERE 1=1";
 
-        if ($search) {
-            $sql .= " AND (name LIKE ? OR fname LIKE ? OR email LIKE ?)";
-            $params[] = "%$search%";
-            $params[] = "%$search%";
-            $params[] = "%$search%";
+        if ($search !== null && trim($search) !== '') {
+            $sql .= " AND (CONCAT_WS(' ', fname, name) LIKE ? OR CONCAT_WS(' ', name, fname) LIKE ? OR email LIKE ?)";
+            $pattern = ValidationHelper::likeContains($search);
+            $params[] = $pattern;
+            $params[] = $pattern;
+            $params[] = $pattern;
         }
 
         $stmt = $this->db->prepare($sql);
@@ -91,13 +94,14 @@ class AuthorRepository extends Repository implements AuthorRepositoryInterface
     {
         $sql = "SELECT id, CONCAT(fname, ' ', name) as label
                 FROM author
-                WHERE (fname LIKE ? OR name LIKE ?)
+                WHERE (CONCAT_WS(' ', fname, name) LIKE ? OR CONCAT_WS(' ', name, fname) LIKE ?)
                 ORDER BY fname ASC
                 LIMIT ?";
 
         $stmt = $this->db->prepare($sql);
-        $stmt->bindValue(1, "%$query%", PDO::PARAM_STR);
-        $stmt->bindValue(2, "%$query%", PDO::PARAM_STR);
+        $pattern = ValidationHelper::likeContains($query);
+        $stmt->bindValue(1, $pattern, PDO::PARAM_STR);
+        $stmt->bindValue(2, $pattern, PDO::PARAM_STR);
         $stmt->bindValue(3, $limit, PDO::PARAM_INT);
         $stmt->execute();
 
