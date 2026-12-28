@@ -19,10 +19,11 @@ class DataFunctionsTest extends TestCase
     public function testGetStatusesReturnsEveryStatusSortedByName()
     {
         $this->assertEquals([
-            ['id' => 3, 'name' => 'Correction'],
-            ['id' => 1, 'name' => 'Editing'],
-            ['id' => 4, 'name' => 'Finished'],
-            ['id' => 2, 'name' => 'Review'],
+            ['id' => 3, 'name' => 'correct.'],
+            ['id' => 4, 'name' => 'finished'],
+            ['id' => 5, 'name' => 'paused'],
+            ['id' => 2, 'name' => 'process'],
+            ['id' => 1, 'name' => 'received'],
         ], get_statuses());
     }
 

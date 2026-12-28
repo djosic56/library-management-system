@@ -55,8 +55,11 @@ class ProofTrackingServiceTest extends TestCase
         return $this->service->state($this->book);
     }
 
-    private function act(string $action, array $data = [], ?int $token = null, ?string $operation = null): void
+    private function act(string $action, array $data = [], ?string $token = null, ?string $operation = null): void
     {
+        if ($action !== 'start') {
+            $data += ['round' => $this->state()['rounds'][0]['id']];
+        }
         $this->service->apply($this->book, $action, $data, $token ?? $this->state()['token'], $operation ?? bin2hex(random_bytes(16)), null);
     }
 
@@ -113,17 +116,11 @@ class ProofTrackingServiceTest extends TestCase
         $this->today = '2027-01-08';
         $this->assertContains($this->book, $this->service->dueBookIds());
         $this->assertTrue($this->service->summaries([$this->book])[$this->book]['due']);
-        $this->pdo->exec("INSERT IGNORE INTO status (id, name) VALUES (5, 'paused')");
-        try {
-            $this->pdo->exec("UPDATE book SET id_status = 5 WHERE id = {$this->book}");
-            $this->assertNotContains($this->book, $this->service->dueBookIds());
-            $this->assertFalse($this->state()['rounds'][0]['due']);
-            $this->pdo->exec("UPDATE book SET id_status = 3 WHERE id = {$this->book}");
-            $this->assertContains($this->book, $this->service->dueBookIds(), 'Overdue again right after the pause');
-        } finally {
-            $this->pdo->exec("UPDATE book SET id_status = 3 WHERE id = {$this->book}");
-            $this->pdo->exec('DELETE FROM status WHERE id = 5');
-        }
+        $this->pdo->exec("UPDATE book SET id_status = 5 WHERE id = {$this->book}");
+        $this->assertNotContains($this->book, $this->service->dueBookIds());
+        $this->assertFalse($this->state()['rounds'][0]['due']);
+        $this->pdo->exec("UPDATE book SET id_status = 3 WHERE id = {$this->book}");
+        $this->assertContains($this->book, $this->service->dueBookIds(), 'Overdue again right after the pause');
     }
 
     public function testK03SecondDownloadDoesNotMoveTheTermAndACorrectedDateKeepsTheOldOneInTheLog(): void
@@ -274,6 +271,102 @@ class ProofTrackingServiceTest extends TestCase
         }
         $this->assertSame(422, $this->refused(fn() => $this->act('nonsense')));
         $this->assertSame(1, count($this->state()['events']));
+    }
+
+    public function testPT01AnActionForAnotherRoundIsRefusedEvenWithACurrentToken(): void
+    {
+        $this->start();
+        $seen = $this->state()['rounds'][0]['id'];
+        $this->start(['version' => '4']);
+        foreach (['corrections', 'approved', 'cancel', 'reminder', 'renewal', 'snooze', 'days', 'sent_date'] as $action) {
+            $data = ['round' => $seen, 'date' => $this->today, 'reason' => 'x', 'method' => 'link', 'days' => '9'];
+            $this->assertSame(409, $this->refused(fn() => $this->act($action, $data)), $action);
+        }
+        $this->act('corrections', ['date' => $this->today]);
+        $this->assertSame(409, $this->refused(fn() => $this->act('reopen', ['round' => $seen])));
+    }
+
+    public function testPT01TheStateIsReadFromOneMoment(): void
+    {
+        $this->start();
+        $other = new \PDO('mysql:host=' . getenv('DB_HOST') . ';dbname=' . getenv('DB_NAME'), getenv('DB_USER'), getenv('DB_PASS'));
+        // Another device saves an event after the rounds were read ("today" is asked for between the two queries)
+        $calls = 0;
+        $service = new ProofTrackingService(Database::getInstance(), function () use ($other, &$calls) {
+            if ($calls++ === 0) {
+                $other->exec("INSERT INTO book_event (id_book, type, happened_on) VALUES ({$this->book}, 'days', '2027-01-01')");
+            }
+            return $this->today;
+        });
+        $state = $service->state($this->book);
+        $this->assertSame(['started'], array_column($state['events'], 'type'));
+        $this->assertSame(['days', 'started'], array_column($this->state()['events'], 'type'));
+    }
+
+    public function testPT02AStatusChangedMeanwhileIsNotOverwritten(): void
+    {
+        $this->start();
+        $token = $this->state()['token'];
+        $this->pdo->exec("UPDATE book SET id_status = 5 WHERE id = {$this->book}");
+        $this->assertSame(409, $this->refused(fn() => $this->act('corrections', ['date' => $this->today, 'set_process' => '1'], $token)));
+        $this->assertSame([5, null], [$this->bookStatus(), $this->state()['rounds'][0]['outcome']]);
+        $this->act('corrections', ['date' => $this->today, 'set_process' => '1']);
+        $this->assertSame(2, $this->bookStatus(), 'Confirmed again with the new status in view');
+    }
+
+    public function testPT03AnOlderReminderEnteredLaterKeepsTheSnooze(): void
+    {
+        $this->start();
+        $this->today = '2027-01-10';
+        $this->act('snooze', ['date' => '2027-01-26']);
+        $this->today = '2027-01-12';
+        $this->act('reminder', ['date' => '2027-01-08']);
+        $this->assertSame('2027-01-26', $this->state()['rounds'][0]['reminder_on']);
+        $this->act('reminder', ['date' => '2027-01-12']);
+        $this->assertSame('2027-01-19', $this->state()['rounds'][0]['reminder_on']);
+    }
+
+    public function testPT04ADownloadOfAnOlderVersionDoesNotTouchTheNewOne(): void
+    {
+        $this->start();
+        $old = $this->state()['rounds'][0]['id'];
+        $this->today = '2027-01-10';
+        $this->start(['version' => '4', 'date' => '2027-01-08']);
+        $this->act('downloaded', ['round' => $old, 'date' => '2027-01-03']);
+        $this->assertSame([null, '2027-01-03'], array_column($this->state()['rounds'], 'downloaded_on'));
+        $this->assertSame('2027-01-15', $this->state()['rounds'][0]['reminder_on']);
+    }
+
+    public function testPT05ANewVersionCannotBeSentBeforeThePreviousRoundEnded(): void
+    {
+        $this->start();
+        $this->today = '2027-01-20';
+        $this->act('corrections', ['date' => '2027-01-18']);
+        $this->assertSame(422, $this->refused(fn() => $this->start(['version' => '4', 'date' => '2027-01-12'])));
+        $this->start(['version' => '4', 'date' => '2027-01-19']);
+        $this->assertSame(422, $this->refused(fn() => $this->act('sent_date', ['date' => '2027-01-17'])));
+        $this->act('sent_date', ['date' => '2027-01-18']);
+        $this->assertSame('2027-01-18', $this->state()['rounds'][0]['started_on']);
+    }
+
+    public function testPT05CorrectingTheSendingDateAlsoMovesTheEndOfTheReplacedRound(): void
+    {
+        $this->start();
+        $this->today = '2027-01-12';
+        $this->start(['version' => '4']);
+        $this->act('sent_date', ['date' => '2027-01-11']);
+        $this->assertSame(['2027-01-11', '2027-01-11'], [$this->state()['rounds'][0]['started_on'], $this->state()['rounds'][1]['closed_on']]);
+        $this->assertSame(422, $this->refused(fn() => $this->act('sent_date', ['date' => '2026-12-31'])));
+    }
+
+    public function testPT06TheTextNamesTheLastSendingOfThePdf(): void
+    {
+        $this->start(['method' => 'other']);
+        $this->today = '2027-01-20';
+        $this->act('renewal', ['date' => '2027-01-12', 'method' => 'link']);
+        $this->assertStringContainsString('On 12 January 2027 I sent you a link', $this->state()['reminder']['body']);
+        $this->act('renewal', ['date' => '2027-01-05', 'method' => 'other']);
+        $this->assertStringContainsString('On 12 January 2027 I sent you a link', $this->state()['reminder']['body'], 'Entered later, sent earlier');
     }
 
     public function testDeletingTheBookDeletesItsTracking(): void

@@ -33,6 +33,10 @@
 		sent_date: 'Sending date corrected', reminder: 'Reminder sent', renewal: 'New link sent', snooze: 'Reminder postponed',
 		days: 'Reminder term changed', corrections: 'Corrections received', approved: 'Approved', cancelled: 'Round cancelled', reopened: 'Round reopened',
 	};
+	// A late confirmation can also belong to an older version, so the round is always chosen
+	const downloads = known => state.rounds.filter(round => Boolean(round.downloaded_on) === known);
+	const roundField = known => ['round', 'PDF', 'select', () => (downloads(known)[0] || {}).id,
+		downloads(known).map(round => [round.id, 'v' + round.version + ', round ' + round.round_no + ', sent ' + day(round.started_on)])];
 	const OUTCOMES = { corrections: 'Corrections received', approved: 'Approved', superseded: 'Replaced by a newer version', cancelled: 'Cancelled' };
 
 	function eventNote(event) {
@@ -67,7 +71,7 @@
 				].filter(Boolean);
 			},
 		},
-		downloaded: { label: () => 'Downloaded', icon: 'download', round: true, fields: () => [dateField('Downloaded on')] },
+		downloaded: { label: () => 'Downloaded', icon: 'download', fields: () => [roundField(false), dateField('Downloaded on')] },
 		reminder: {
 			label: () => 'Prepare reminder', icon: 'envelope', save: 'I have sent it',
 			note: () => (current().link_expires_on && !current().downloaded_on && current().link_expires_on <= state.today
@@ -76,7 +80,7 @@
 		},
 		corrections: {
 			label: () => 'Corrections received', icon: 'pencil-square',
-			fields: () => [dateField('Received on'), ['set_process', 'Set the book status to "process"', 'checkbox', () => true]],
+			fields: () => [dateField('Received on'), ['set_process', 'Set the book status to "process"', 'checkbox', () => Number(state.book.id_status) === 3]],
 		},
 		approved: { label: () => 'Approved', icon: 'check2-circle', fields: () => [dateField('Approved on')] },
 		renewal: { label: () => 'New link sent', icon: 'link-45deg', fields: () => [dateField('Sent on'), methodField] },
@@ -84,9 +88,9 @@
 		days: { label: () => 'Change term', icon: 'calendar-week', fields: () => [['days', 'Days until the reminder', 'number', () => current().reminder_days]] },
 		sent_date: { label: () => 'Correct sending date', icon: 'calendar-event', fields: () => [['date', 'Sent on', 'date', () => current().started_on]] },
 		download_date: {
-			label: () => 'Correct download date', icon: 'calendar-check', round: true,
+			label: () => 'Correct download date', icon: 'calendar-check',
 			note: () => 'Leave the date empty if the PDF was not downloaded.',
-			fields: () => [['date', 'Downloaded on', 'date', () => current().downloaded_on, { optional: true }]],
+			fields: () => [roundField(true), ['date', 'Downloaded on', 'date', () => downloads(true)[0].downloaded_on, { optional: true }]],
 		},
 		cancel: { label: () => 'Cancel round', icon: 'x-circle', fields: () => [dateField('Cancelled on'), ['reason', 'Reason', 'text', () => '']] },
 		reopen: { label: () => 'Reopen round', icon: 'arrow-counterclockwise', note: () => 'The last round will be open again and the book status will be "correct.".', fields: () => [] },
@@ -96,10 +100,11 @@
 		const round = current();
 		if (!isAdmin) return [[], []];
 		if (!round) return [['start'], []];
-		if (!round.open) return [['start'], [round.downloaded_on ? 'download_date' : 'downloaded', 'reopen']];
+		const late = [downloads(false).length ? 'downloaded' : null, downloads(true).length ? 'download_date' : null].filter(Boolean);
+		if (!round.open) return [['start'], [...late, 'reopen']];
 		return [
 			[round.downloaded_on ? null : 'downloaded', 'reminder', 'corrections', 'approved'].filter(Boolean),
-			['start', 'renewal', 'snooze', 'days', 'sent_date', round.downloaded_on ? 'download_date' : null, 'cancel'].filter(Boolean),
+			['start', 'renewal', 'snooze', 'days', 'sent_date', ...late.filter(name => round.downloaded_on || name !== 'downloaded'), 'cancel'],
 		];
 	}
 
@@ -147,7 +152,7 @@
 		let input;
 		if (type === 'select') {
 			input = el('select', { id, name, className: 'form-select', required: true });
-			Object.entries(more).forEach(([key, text]) => input.append(new Option(text, key)));
+			(Array.isArray(more) ? more : Object.entries(more)).forEach(([key, text]) => input.append(new Option(text, key)));
 			if (value !== undefined) input.value = value;
 		} else if (type === 'textarea') {
 			input = el('textarea', { id, name, className: 'form-control', rows: 10, value });
@@ -180,6 +185,11 @@
 		const note = action.note ? action.note() : '';
 		if (note) form.append(el('p', { className: 'text-muted small' }, note));
 		action.fields().forEach(item => form.append(field(item)));
+		if (name === 'download_date') {
+			form.elements.round.addEventListener('change', () => {
+				form.elements.date.value = state.rounds.find(round => String(round.id) === form.elements.round.value).downloaded_on;
+			});
+		}
 		if (name === 'reminder') form.querySelector('textarea').closest('.mb-3').after(mailTools(form));
 		if (name === 'start' && !state.contacts.length) {
 			form.append(el('p', { className: 'text-danger' }, 'Add a person to the book first.'));
@@ -240,7 +250,7 @@
 		body.set('book_id', bookId);
 		body.set('token', state.token);
 		body.set('form_user', main.dataset.formUser);
-		if (ACTIONS[name].round) body.set('round', current().id);
+		if (name !== 'start' && !body.has('round')) body.set('round', current().id);
 		const data = body.toString();
 		if (!lastTry || lastTry.data !== data) {
 			lastTry = { data, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') };

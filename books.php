@@ -115,9 +115,11 @@ unset($_SESSION['flash_error'], $_SESSION['flash_success']);
 // The list must work even if tracking does not
 $due_ids = [];
 $tracking = [];
+$tracking_available = true;
 try {
 	$due_ids = getProofTrackingService()->dueBookIds();
 } catch (Exception $e) {
+	$tracking_available = false;
 	error_log("Proof tracking error in books.php: " . $e->getMessage());
 }
 
@@ -145,6 +147,7 @@ try {
 	try {
 		$tracking = getProofTrackingService()->summaries($bookIds);
 	} catch (Exception $e) {
+		$tracking_available = false;
 		error_log("Proof tracking error in books.php: " . $e->getMessage());
 	}
 	unset($book); // IMPORTANT: Unset reference to avoid duplicate rows in subsequent foreach
@@ -615,7 +618,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			<input type="hidden" name="sort_order" value="<?php echo htmlspecialchars($sort_order); ?>">
 		</form>
 		
-		<?php if ($show_reminders) { ?>
+		<?php if (!$tracking_available) { ?>
+			<div class="alert alert-warning alert-keep">
+				Author proofs are not available now, so reminders cannot be checked.<?php if ($show_reminders) { ?> <a href="books.php" class="alert-link">Show all books</a><?php } ?>
+			</div>
+		<?php } elseif ($show_reminders) { ?>
 			<div class="alert alert-info alert-keep">
 				Books whose author should be reminded: <?php echo count($books); ?>. <a href="books.php" class="alert-link">Show all books</a>
 			</div>
@@ -744,7 +751,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 								</button>
 								<button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#proofModal"
 										data-book-id="<?php echo $book['id']; ?>"
-										title="Author proofs" aria-label="Author proofs">
+										title="Author proofs" aria-label="Author proofs"<?php echo $tracking_available ? '' : ' disabled'; ?>>
 									<i class="bi bi-send"></i>
 								</button>
 								<button type="button" class="btn btn-sm <?php echo is_admin() ? 'btn-primary' : 'btn-outline-primary'; ?>" data-bs-toggle="modal" data-bs-target="#editBookModal"

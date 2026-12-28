@@ -51,8 +51,19 @@ class ProofRules
         if ($round['downloaded_on'] !== null) {
             return 'corrections';
         }
-        $methods = array_filter(array_column($sends, 'method'));
-        return end($methods) === 'link' ? 'download' : 'unknown';
+        return self::lastPdf($sends)['method'] === 'link' ? 'download' : 'unknown';
+    }
+
+    /** The last sending of the PDF by its date; it may have been entered later than a newer one. */
+    public static function lastPdf(array $sends): array
+    {
+        $last = null;
+        foreach ($sends as $send) {
+            if ($send['kind'] !== 'reminder' && ($last === null || $send['sent_on'] >= $last['sent_on'])) {
+                $last = $send;
+            }
+        }
+        return $last;
     }
 
     public static function linkExpiresOn(array $sends): ?string

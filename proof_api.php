@@ -42,7 +42,7 @@ try {
 			proof_json(403, ['error' => 'Access denied']);
 		}
 		$data = array_filter($_POST, 'is_string');
-		$tracking->apply($book_id, $data['action'] ?? '', $data, (int)($data['token'] ?? -1), $data['operation_id'] ?? '', (int)$_SESSION['user_id']);
+		$tracking->apply($book_id, $data['action'] ?? '', $data, $data['token'] ?? '', $data['operation_id'] ?? '', (int)$_SESSION['user_id']);
 	}
 	$state = $tracking->state($book_id);
 	proof_json($state ? 200 : 404, $state ?? ['error' => 'This book no longer exists.']);

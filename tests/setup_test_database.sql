@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS `formating` (
 -- Author table
 CREATE TABLE IF NOT EXISTS `author` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
-  `fname` varchar(100) DEFAULT NULL,
+  `fname` varchar(100) NOT NULL,
   `name` varchar(100) NOT NULL,
   `email` varchar(255) DEFAULT NULL,
   `inserted` timestamp NOT NULL DEFAULT current_timestamp(),
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS `history` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `id_book` int(11) NOT NULL,
   `id_status` int(11) NOT NULL,
-  `changed_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `inserted` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `id_book` (`id_book`),
   KEY `id_status` (`id_status`),
@@ -132,10 +132,11 @@ CREATE TABLE IF NOT EXISTS `login_attempt` (
 
 -- Insert default statuses
 INSERT INTO `status` (`id`, `name`) VALUES
-(1, 'Editing'),
-(2, 'Review'),
-(3, 'Correction'),
-(4, 'Finished')
+(1, 'received'),
+(2, 'process'),
+(3, 'correct.'),
+(4, 'finished'),
+(5, 'paused')
 ON DUPLICATE KEY UPDATE name=VALUES(name);
 
 -- Insert default formats

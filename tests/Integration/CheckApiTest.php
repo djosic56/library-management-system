@@ -465,7 +465,7 @@ class CheckApiTest extends TestCase
     private function proofStart(int $book, int $author, string $date, array $change = []): array
     {
         return $change + ['book_id' => (string) $book, 'action' => 'start', 'version' => '3', 'round' => '2', 'contact' => (string) $author,
-            'date' => $date, 'method' => 'link', 'editor_ok' => '1', 'token' => '0', 'operation_id' => bin2hex(random_bytes(16)),
+            'date' => $date, 'method' => 'link', 'editor_ok' => '1', 'token' => '0:3', 'operation_id' => bin2hex(random_bytes(16)),
             'form_user' => (string) self::$adminUserId, 'csrf_token' => self::$csrfToken];
     }
 

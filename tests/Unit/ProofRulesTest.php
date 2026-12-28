@@ -63,6 +63,7 @@ class ProofRulesTest extends TestCase
         $this->assertSame('download', $kind([], 'version 2027-01-01 link'));
         $this->assertSame('unknown', $kind([], 'version 2027-01-01 other'));
         $this->assertSame('unknown', $kind([], 'version 2027-01-01 link', 'renewal 2027-01-03 other', 'reminder 2027-01-10'));
+        $this->assertSame('download', $kind([], 'version 2027-01-01 other', 'renewal 2027-01-12 link', 'renewal 2027-01-05 other'), 'By date, not by order of entry');
         $this->assertSame('corrections', $kind(['downloaded_on' => '2027-01-02'], 'version 2027-01-01 other'));
 
         $text = fn(string $kind) => ProofRules::reminderText($kind, 'My Book', 'Ana Kovač', '2027-01-01');
