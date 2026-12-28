@@ -28,7 +28,7 @@ if (isset($_GET['session_check'])) {
 /** What the form asks for, without the fields that differ on every attempt. */
 function books_form_hash(): string
 {
-	return hash('sha256', serialize(array_diff_key($_POST, array_flip(['ajax', 'csrf_token', 'form_token', 'form_user']))));
+	return hash('sha256', serialize(array_diff_key($_POST, array_flip(['ajax', 'csrf_token', 'form_token', 'form_user', 'remove_all_authors']))));
 }
 
 const BOOKS_BAD_AUTHORS = 'The list of authors did not arrive complete. Nothing was saved. Copy your changes, reload the page and try again.';
@@ -231,21 +231,26 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
 			$authors = books_posted_authors($author_roles);
 			$version = is_string($_POST['version'] ?? null) ? $_POST['version'] : '';
+			$remove_all = ($_POST['remove_all_authors'] ?? '') === '1';
+			$log_role_change = fn(int $author_id, int $old_role, int $new_role) => \App\Helpers\LogHelper::recordAction(
+				(int)$_SESSION['user_id'], 'change_author_role', $_SERVER['REMOTE_ADDR'],
+				"Book ID: $id, author ID: $author_id, role: {$author_roles[$old_role]} -> {$author_roles[$new_role]}");
 
 			if ($authors === null) {
 				$error = BOOKS_BAD_AUTHORS;
-			} elseif ($bookService->updateBook($id, $bookData, $authors, $version)) {
-				$update = $bookService->getLastUpdate();
+			} elseif ($bookService->updateBook($id, $bookData, $authors, $version, $remove_all, $log_role_change)) {
 				log_action($_SESSION['user_id'], 'edit_book', $_SERVER['REMOTE_ADDR'], "Edited book ID: $id");
-				foreach ($update['role_changes'] as $author_id => [$old_role, $new_role]) {
-					log_action($_SESSION['user_id'], 'change_author_role', $_SERVER['REMOTE_ADDR'],
-						"Book ID: $id, author ID: $author_id, role: {$author_roles[$old_role]} -> {$author_roles[$new_role]}");
-				}
-				books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order, $update['version']);
+				books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order, $bookService->getLastUpdate()['version']);
 			} elseif ($bookService->getLastUpdate()['outdated']) {
 				$error = 'This book was changed or deleted after you opened it. Nothing was saved. Copy your changes, reload the page and edit the book again.';
 				if ($is_ajax_save) {
 					books_json(409, ['error' => $error]);
+				}
+			} elseif ($bookService->getLastUpdate()['removes_all']) {
+				$error = 'This would remove all authors from the book. Nothing was saved.';
+				if ($is_ajax_save) {
+					// js/book_forms.js asks this and, after Yes, sends the same form with remove_all_authors=1
+					books_json(409, ['error' => $error, 'confirm' => 'Remove all authors from this book?']);
 				}
 			} else {
 				$error = implode(', ', $bookService->getErrors()) ?: "Failed to update book.";
@@ -1285,7 +1290,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			
 			// Load authors
 			const authorsData = button.data('authors');
-			$('#editBookForm').data('had-authors', Boolean(authorsData && authorsData.length));
 			console.log('Loading authors for edit:', authorsData);
 			
 			if (authorsData && Array.isArray(authorsData)) {
@@ -1329,13 +1333,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 		/**
 		 * Form submission logging
 		 */
-		$('#editBookForm').on('submit', function(e) {
+		$('#editBookForm').on('submit', function() {
 			const authorIds = $('#selected-authors').val();
 			console.log('Submitting edit form, selected-authors:', authorIds || 'none');
-			
-			if (!authorIds && $(this).data('had-authors') && !confirm('Remove all authors from this book?')) {
-				e.preventDefault(); // js/book_forms.js then leaves the form as it is
-			}
 		});
 
 		$('#addBookForm').on('submit', function(e) {

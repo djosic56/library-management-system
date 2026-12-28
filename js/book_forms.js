@@ -64,7 +64,20 @@
 			error: (data && data.error) || 'Server error. Please check whether the change was saved.',
 			conflict: Boolean(data && data.conflict),
 			version: data && data.version,
+			confirm: data && data.confirm,
 		};
+	}
+
+	async function trySave(body) {
+		const abort = new AbortController();
+		const timer = setTimeout(function() { abort.abort(); }, SAVE_TIMEOUT);
+		try {
+			return await save(body, abort.signal);
+		} catch (e) {
+			return { offline: true };
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	function setBusy(form, busy) {
@@ -90,15 +103,16 @@
 		body.set('form_token', token);
 		setBusy(form, true);
 
-		const abort = new AbortController();
-		const timer = setTimeout(function() { abort.abort(); }, SAVE_TIMEOUT);
-		let result;
-		try {
-			result = await save(body, abort.signal);
-		} catch (e) {
-			result = { offline: true };
+		let result = await trySave(body);
+		if (result.confirm) {
+			// Only the server knows who is on the book now. Yes is sent with this save only, not kept in the form.
+			if (window.confirm(result.confirm)) {
+				body.set('remove_all_authors', '1');
+				result = await trySave(body);
+			} else {
+				result = { error: 'Nothing was saved. The authors are still on the book.' };
+			}
 		}
-		clearTimeout(timer);
 
 		if (result.redirect) {
 			window.location.href = result.redirect; // stays locked while the page is being left

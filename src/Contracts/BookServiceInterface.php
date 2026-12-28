@@ -57,8 +57,18 @@ interface BookServiceInterface extends ServiceInterface
      * Update book, unless it was changed since $version was read
      * @param array<int, int> $authorRoles role ID by author ID; anyone who is not listed is removed
      * @param string $version bookVersion() of the book that the changes were made on
+     * @param bool $removeAll the user confirmed that every author may be removed
+     * @param callable|null $logRoleChange called with (author ID, old role ID, new role ID) for each changed role;
+     *        if it throws, nothing is saved
      */
-    public function updateBook(int $bookId, array $data, array $authorRoles, string $version): bool;
+    public function updateBook(
+        int $bookId,
+        array $data,
+        array $authorRoles,
+        string $version,
+        bool $removeAll = false,
+        ?callable $logRoleChange = null
+    ): bool;
 
     /**
      * Delete book

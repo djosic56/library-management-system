@@ -739,9 +739,9 @@ class CheckApiTest extends TestCase
     public function testEditSavesTheChosenRolesAndLeavesTheOthersAlone(): void
     {
         $this->withBookAndRoles(function (int $id, string $title, array $people) {
-            $save = function (array $roles) use ($id, $title, $people) {
+            $save = function (array $roles, array $fields = []) use ($id, $title, $people) {
                 [$code, $answer] = $this->saveBook($id, $title,
-                    ['selected-authors' => self::authorsField($people, $roles), 'version' => $this->bookVersion($title)]);
+                    $fields + ['selected-authors' => self::authorsField($people, $roles), 'version' => $this->bookVersion($title)]);
                 $this->assertSame(200, $code, json_encode($answer));
                 return $this->rolesOf($id);
             };
@@ -754,7 +754,64 @@ class CheckApiTest extends TestCase
             $this->assertSame($before, $links(), 'The links are the same rows');
             $this->assertSame(['author' => 1, 'editor' => 4, 'new' => 2],
                 $save(['author' => 1, 'editor' => 4, 'new' => 2]), 'Two people removed, one added as coauthor');
-            $this->assertSame([], $save([]), 'All removed');
+            $this->assertSame([], $save([], ['remove_all_authors' => '1']), 'All removed');
+            $this->assertSame([], $save([]), 'Nobody to remove, nothing to confirm');
+        });
+    }
+
+    public function testRemovingEveryoneIsSavedOnlyWhenConfirmed(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $version = $this->bookVersion($title);
+            $form = ['selected-authors' => '', 'version' => $version, 'form_token' => bin2hex(random_bytes(8))];
+
+            [$code, $answer] = $this->saveBook($id, $title, $form);
+            $this->assertSame(409, $code, json_encode($answer));
+            $this->assertSame('Remove all authors from this book?', $answer['confirm'] ?? null);
+            $this->assertSame(self::ALL_ROLES, $this->rolesOf($id));
+            $this->assertSame($version, $this->bookVersion($title), 'No other field was saved either');
+
+            [$code] = $this->saveBook($id, $title, $form + ['remove_all_authors' => '1']);
+            $this->assertSame(200, $code);
+            $this->assertSame([], $this->rolesOf($id));
+
+            [$code] = $this->saveBook($id, $title, $form);
+            $this->assertSame(200, $code, 'The same form again after a lost answer: already saved, nothing to ask');
+        });
+    }
+
+    public function testRemovingAPersonAddedByASaveWhoseAnswerWasLostIsConfirmedToo(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            self::$pdo->prepare('DELETE FROM book_author WHERE id_book = ?')->execute([$id]);
+            $form = ['version' => $this->bookVersion($title), 'form_token' => bin2hex(random_bytes(8))];
+            [$code] = $this->saveBook($id, $title, $form + ['selected-authors' => $people['editor'] . ':4']);
+            $this->assertSame(200, $code);
+
+            [$code, $answer] = $this->saveBook($id, $title, $form + ['selected-authors' => '']);
+            $this->assertSame([409, true], [$code, $answer['conflict'] ?? null]);
+            [$code, $answer] = $this->saveBook($id, $title, ['version' => $answer['version'], 'selected-authors' => '']);
+            $this->assertSame(409, $code);
+            $this->assertArrayHasKey('confirm', $answer);
+            $this->assertSame(['editor' => 4], $this->rolesOf($id));
+        });
+    }
+
+    public function testRoleIsNotChangedWhenTheChangeCannotBeLogged(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $version = $this->bookVersion($title);
+            self::$pdo->exec("CREATE TRIGGER tmp_refuse_role_log BEFORE INSERT ON user_log FOR EACH ROW
+                BEGIN IF NEW.details LIKE 'Book ID: $id,%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused by test'; END IF; END");
+            try {
+                [$code] = $this->saveBook($id, $title, ['version' => $version,
+                    'selected-authors' => self::authorsField($people, ['author' => 4] + self::ALL_ROLES)]);
+            } finally {
+                self::$pdo->exec('DROP TRIGGER tmp_refuse_role_log');
+            }
+            $this->assertSame(422, $code);
+            $this->assertSame(self::ALL_ROLES, $this->rolesOf($id));
+            $this->assertSame($version, $this->bookVersion($title), 'No other field was saved either');
         });
     }
 

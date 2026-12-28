@@ -13,15 +13,22 @@ use PDOException;
 class LogHelper
 {
     /**
-     * Log user action to database
+     * Write a user action to the database; throws when it fails, so that a transaction can include it
+     */
+    public static function recordAction(int $userId, string $action, string $ip, ?string $details = null): void
+    {
+        $stmt = Database::getInstance()->getConnection()
+            ->prepare("INSERT INTO user_log (user_id, action, ip, details) VALUES (?, ?, ?, ?)");
+        $stmt->execute([$userId, $action, $ip, $details]);
+    }
+
+    /**
+     * Log user action; a failure never stops the action itself
      */
     public static function logAction(int $userId, string $action, string $ip, ?string $details = null): void
     {
-        $pdo = Database::getInstance()->getConnection();
-
         try {
-            $stmt = $pdo->prepare("INSERT INTO user_log (user_id, action, ip, details) VALUES (?, ?, ?, ?)");
-            $stmt->execute([$userId, $action, $ip, $details]);
+            self::recordAction($userId, $action, $ip, $details);
 
             // Also log to application log
             Logger::info("User action: {$action}", [

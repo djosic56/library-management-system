@@ -180,12 +180,12 @@ class BookService implements BookServiceInterface
     }
 
     /**
-     * @return array{outdated: bool, version: ?string, role_changes: array<int, array{int, int}>}
-     *         role_changes: [old role ID, new role ID] by author ID
+     * @return array{outdated: bool, removes_all: bool, version: ?string}
+     *         removes_all: refused, because it would remove every author and nobody confirmed that
      */
     public function getLastUpdate(): array
     {
-        return $this->lastUpdate + ['outdated' => false, 'version' => null, 'role_changes' => []];
+        return $this->lastUpdate + ['outdated' => false, 'removes_all' => false, 'version' => null];
     }
 
     /**
@@ -242,8 +242,18 @@ class BookService implements BookServiceInterface
      * Update book, unless it was changed since $version was read
      * @param array<int, int> $authorRoles role ID by author ID; anyone who is not listed is removed
      * @param string $version bookVersion() of the book that the changes were made on
+     * @param bool $removeAll the user confirmed that every author may be removed
+     * @param callable|null $logRoleChange called with (author ID, old role ID, new role ID) for each changed role;
+     *        if it throws, nothing is saved
      */
-    public function updateBook(int $bookId, array $data, array $authorRoles, string $version): bool
+    public function updateBook(
+        int $bookId,
+        array $data,
+        array $authorRoles,
+        string $version,
+        bool $removeAll = false,
+        ?callable $logRoleChange = null
+    ): bool
     {
         $this->lastUpdate = [];
         if (!$this->validateBook($data, true)) {
@@ -259,6 +269,11 @@ class BookService implements BookServiceInterface
             if ($oldBook === null || !hash_equals($this->bookVersion($oldBook, $oldAuthors), $version)) {
                 $this->database->rollback();
                 $this->lastUpdate = ['outdated' => true];
+                return false;
+            }
+            if ($oldAuthors && !$authorRoles && !$removeAll) {
+                $this->database->rollback();
+                $this->lastUpdate = ['removes_all' => true];
                 return false;
             }
 
@@ -282,7 +297,6 @@ class BookService implements BookServiceInterface
 
             // Update authors: only the differences, so that everyone else stays as they were
             $oldRoles = array_map('intval', array_column($oldAuthors, 'id_tip', 'id'));
-            $roleChanges = [];
             foreach (array_diff_key($oldRoles, $authorRoles) as $authorId => $roleId) {
                 $this->bookRepository->removeAuthor($bookId, $authorId);
             }
@@ -291,7 +305,9 @@ class BookService implements BookServiceInterface
                     $this->bookRepository->addAuthor($bookId, $authorId, $roleId);
                 } elseif ($oldRoles[$authorId] !== $roleId) {
                     $this->bookRepository->setAuthorRole($bookId, $authorId, $roleId);
-                    $roleChanges[$authorId] = [$oldRoles[$authorId], $roleId];
+                    if ($logRoleChange) {
+                        $logRoleChange($authorId, $oldRoles[$authorId], $roleId);
+                    }
                 }
             }
 
@@ -304,7 +320,7 @@ class BookService implements BookServiceInterface
             $newVersion = $this->bookVersion($this->bookRepository->find($bookId), $this->bookRepository->getBookAuthors($bookId));
 
             $this->database->commit();
-            $this->lastUpdate = ['version' => $newVersion, 'role_changes' => $roleChanges];
+            $this->lastUpdate = ['version' => $newVersion];
 
             return true;
         } catch (\Exception $e) {

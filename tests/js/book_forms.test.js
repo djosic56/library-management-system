@@ -38,7 +38,8 @@ function openPage() {
 		querySelectorAll: selector => (selector === 'form' ? [form] : (body.message ? [body.message] : [])),
 	};
 	const timers = [];
-	const window = { addEventListener: (name, handler) => { listeners[name] = handler; }, location: { href: 'http://test/books.php', reloads: 0, reload() { this.reloads++; } } };
+	const questions = [];
+	const window = { answer: true, confirm(text) { questions.push(text); return this.answer; }, addEventListener: (name, handler) => { listeners[name] = handler; }, location: { href: 'http://test/books.php', reloads: 0, reload() { this.reloads++; } } };
 	class FormData {
 		constructor(source) { this.data = { ...source.fields }; }
 		set(name, value) { this.data[name] = value; }
@@ -47,7 +48,7 @@ function openPage() {
 	}
 	const fetch = (url, options = {}) => new Promise((resolve, reject) => {
 		requests.push({
-			url, body: options.body && options.body.data,
+			url, body: options.body && { ...options.body.data }, // as sent, whatever changes later
 			answer: (status, json) => resolve({ status, ok: status < 300, json: async () => json }),
 			fail: () => reject(new TypeError('offline')),
 		});
@@ -64,7 +65,7 @@ function openPage() {
 	});
 	return {
 		form, button, requests, window, main, body,
-		timers,
+		timers, questions,
 		// Like Bootstrap: a popup neither opens nor closes when the event is cancelled
 		fire(name) {
 			const event = { target: modal, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
@@ -123,6 +124,39 @@ test('R03: after a conflict the edit continues from the version the server names
 	page.requests[4].answer(200, session);
 	await settle();
 	assert.equal(page.requests[5].body.version, 'saved');
+});
+
+test('AR02: what the server asks about is saved only after Yes', async () => {
+	for (const answer of [true, false]) {
+		const page = openPage();
+		page.window.answer = answer;
+		page.open({ edit_book: '1', id: 'A', version: 'opened' });
+		page.submit();
+		page.requests[0].answer(200, session);
+		await settle();
+		page.requests[1].answer(409, { error: 'Not saved', confirm: 'Remove all?' });
+		await settle();
+		assert.deepEqual(page.questions, ['Remove all?']);
+		if (!answer) {
+			assert.equal(page.requests.length, 2);
+			assert.match(page.message(), /Nothing was saved/);
+			assert.equal(page.close(), true);
+			continue;
+		}
+		assert.equal(page.close(), false);
+		page.requests[2].answer(200, session);
+		await settle();
+		const [first, second] = [page.requests[1].body, page.requests[3].body];
+		assert.equal('remove_all_authors' in first, false);
+		assert.deepEqual({ ...second }, { ...first, remove_all_authors: '1' });
+		page.requests[3].fail();
+		await settle();
+		// Yes was for that save only
+		page.submit();
+		page.requests[4].answer(200, session);
+		await settle();
+		assert.equal('remove_all_authors' in page.requests[5].body, false);
+	}
 });
 
 test('an unchanged save after a lost answer keeps its token', async () => {
