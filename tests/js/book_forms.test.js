@@ -36,7 +36,8 @@ function openPage() {
 		querySelector: selector => (selector === '.modal-body' ? body : { value: form.fields.id }),
 		querySelectorAll: selector => (selector === 'form' ? [form] : (body.message ? [body.message] : [])),
 	};
-	const window = { location: { href: 'http://test/books.php', reloads: 0, reload() { this.reloads++; } } };
+	const timers = [];
+	const window = { addEventListener: (name, handler) => { listeners[name] = handler; }, location: { href: 'http://test/books.php', reloads: 0, reload() { this.reloads++; } } };
 	class FormData {
 		constructor(source) { this.data = { ...source.fields }; }
 		set(name, value) { this.data[name] = value; }
@@ -49,9 +50,11 @@ function openPage() {
 			answer: (status, json) => resolve({ status, ok: status < 300, json: async () => json }),
 			fail: () => reject(new TypeError('offline')),
 		});
+		if (options.signal) options.signal.addEventListener('abort', () => reject(new Error('aborted')));
 	});
 	vm.runInNewContext(source, {
-		window, fetch, FormData, crypto: globalThis.crypto, Uint8Array, Array, String,
+		window, fetch, FormData, AbortController, crypto: globalThis.crypto,
+		setTimeout: (handler, ms) => timers.push({ handler, ms }), clearTimeout: id => { timers[id - 1].cleared = true; }, Uint8Array, Array, String,
 		document: {
 			querySelector: () => main,
 			createElement: box,
@@ -60,66 +63,26 @@ function openPage() {
 	});
 	return {
 		form, button, requests, window, main, body,
-		open(fields) { form.fields = fields; listeners['show.bs.modal']({ target: modal }); },
-		close() { listeners['hidden.bs.modal']({ target: modal }); },
+		timers,
+		// Like Bootstrap: a popup neither opens nor closes when the event is cancelled
+		fire(name) {
+			const event = { target: modal, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+			if (listeners[name]) listeners[name](event);
+			return !event.defaultPrevented;
+		},
+		open(fields) {
+			if (!this.fire('show.bs.modal')) return false;
+			form.fields = fields;
+			return true;
+		},
+		close() { return this.fire('hide.bs.modal'); },
+		restore() { listeners.pageshow({ persisted: true }); },
 		submit() { listeners.submit({ target: form, preventDefault() {} }); },
 		message: () => (body.message && !body.message.removed ? body.message.textContent : ''),
 	};
 }
 
 const session = { csrf_token: 'fresh', user_id: 7 };
-
-test('A01: a save sends the book that was submitted, not the one opened meanwhile', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A', note: 'for A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'B', title: 'Book B', note: 'for B' });
-	page.requests[0].answer(200, session);
-	await settle();
-	assert.equal(page.requests[1].body.id, 'A');
-	assert.equal(page.requests[1].body.note, 'for A');
-	assert.equal(page.requests[1].body.csrf_token, 'fresh');
-});
-
-test('A01: the end of an earlier save does not leave the form opened meanwhile', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'B', title: 'Book B' });
-	assert.equal(page.button.disabled, false, 'book B can be saved at once');
-	page.requests[0].answer(200, session);
-	await settle();
-	page.requests[1].answer(200, { redirect: 'books.php?page=1' });
-	await settle();
-	assert.equal(page.window.location.href, 'http://test/books.php');
-	assert.match(page.message(), /Book A/);
-	assert.match(page.message(), /was saved/);
-});
-
-test('A01: a failed earlier save is reported with the name of its book', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'B', title: 'Book B' });
-	page.requests[0].answer(401, {});
-	await settle();
-	assert.match(page.message(), /Book A/);
-	assert.match(page.message(), /[Nn]othing was saved/);
-});
-
-test('A01: both books can be saved one after the other with different tokens', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'B', title: 'Book B' });
-	page.submit();
-	page.requests[0].answer(200, session);
-	page.requests[1].answer(200, session);
-	await settle();
-	const [a, b] = page.requests.slice(2).map(r => r.body);
-	assert.deepEqual([a.id, b.id], ['A', 'B']);
-	assert.notEqual(a.form_token, b.form_token);
-});
 
 test('A02: after a conflict an edited book can be saved again, a new book cannot be added twice', async () => {
 	for (const [kind, tokenChanges] of [['edit_book', true], ['add_book', false]]) {
@@ -164,32 +127,6 @@ test('a finished save goes to the page the server names', async () => {
 	assert.equal(page.window.location.href, 'books.php?page=1');
 });
 
-test('A01: after an earlier save the list refreshes once the other form is closed', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'B', title: 'Book B' });
-	page.requests[0].answer(200, session);
-	await settle();
-	page.requests[1].answer(200, { redirect: 'books.php?page=1' });
-	await settle();
-	assert.equal(page.window.location.reloads, 0);
-	page.close();
-	assert.equal(page.window.location.reloads, 1);
-});
-
-test('A01: the same book opened again during the save is marked as old data', async () => {
-	const page = openPage();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.submit();
-	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
-	page.requests[0].answer(200, session);
-	await settle();
-	page.requests[1].answer(200, { redirect: 'books.php?page=1' });
-	await settle();
-	assert.match(page.message(), /old data/);
-});
-
 test('the fields are locked while saving and open again after an error', async () => {
 	const page = openPage();
 	page.open({ edit_book: '1', id: 'A', title: 'Book A' });
@@ -199,4 +136,84 @@ test('the fields are locked while saving and open again after an error', async (
 	await settle();
 	assert.equal(page.body.inert, false);
 	assert.equal(page.button.disabled, false);
+});
+
+test('A01: a save sends what was in the form when Save was clicked', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A', note: 'for A' });
+	page.submit();
+	page.form.fields = { edit_book: '1', id: 'B', note: 'for B' };
+	page.requests[0].answer(200, session);
+	await settle();
+	assert.equal(page.requests[1].body.id, 'A');
+	assert.equal(page.requests[1].body.note, 'for A');
+	assert.equal(page.requests[1].body.csrf_token, 'fresh');
+});
+
+test('A06, A07, A08: no other form opens and this one stays until the save ends', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A' });
+	page.submit();
+	const locked = () => {
+		assert.equal(page.close(), false);
+		assert.equal(page.open({ edit_book: '1', id: 'B' }), false);
+	};
+	locked();
+	assert.match(page.message(), /[Ss]aving/);
+	page.requests[0].answer(200, session);
+	await settle();
+	locked();
+	page.requests[1].answer(200, { redirect: 'books.php?page=1' });
+	await settle();
+	locked(); // the page is being left
+	assert.equal(page.window.location.href, 'books.php?page=1');
+});
+
+test('only one save runs at a time', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A' });
+	page.submit();
+	page.submit();
+	assert.equal(page.requests.length, 1);
+});
+
+test('after a failed save the form can be closed and another one opened', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A' });
+	page.submit();
+	page.requests[0].answer(401, {});
+	await settle();
+	assert.equal(page.close(), true);
+	assert.equal(page.open({ edit_book: '1', id: 'B' }), true);
+	assert.equal(page.message(), '');
+});
+
+test('a server that does not answer does not lock the form for ever', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A' });
+	page.submit();
+	page.requests[0].answer(200, session);
+	await settle();
+	assert.equal(page.timers.length, 1);
+	assert.equal(page.timers[0].ms, 30000);
+	page.timers[0].handler();
+	await settle();
+	assert.match(page.message(), /still here/);
+	assert.equal(page.body.inert, false);
+	assert.equal(page.close(), true);
+});
+
+test('the timer stops when the save ends', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A' });
+	page.submit();
+	page.requests[0].answer(401, {});
+	await settle();
+	assert.equal(page.timers[0].cleared, true);
+});
+
+test('a page brought back with the Back button is loaded again', () => {
+	const page = openPage();
+	page.restore();
+	assert.equal(page.window.location.reloads, 1);
 });
