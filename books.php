@@ -2,7 +2,44 @@
 // books.php - Refactored with services
 require_once 'bootstrap.php';
 require_once 'functions.php';
+
+function books_json(int $code, array $body): never
+{
+	http_response_code($code);
+	header('Content-Type: application/json; charset=utf-8');
+	header('Cache-Control: no-store');
+	echo json_encode($body, JSON_UNESCAPED_UNICODE);
+	exit;
+}
+
+// js/book_forms.js sends ajax=1; without JavaScript the forms still work with redirects
+$is_ajax_save = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ajax'] ?? '') === '1';
+
+// No redirect to login here: the page must stay open so that nothing typed is lost
+if (!isset($_SESSION['user_id']) && ($is_ajax_save || isset($_GET['autocomplete']) || isset($_GET['session_check']))) {
+	books_json(401, ['error' => 'Your session has expired - please log in again']);
+}
 require_login();
+
+if (isset($_GET['session_check'])) {
+	books_json(200, ['csrf_token' => generate_csrf_token(), 'user_id' => (int)$_SESSION['user_id']]);
+}
+
+/** After a successful change: redirect, or tell js/book_forms.js where to go. */
+function books_done(string $url): never
+{
+	global $is_ajax_save;
+	if (!$is_ajax_save) {
+		header('Location: ' . $url);
+		exit;
+	}
+	// Remember the form, so that a repeated Save after a lost answer does not add it twice
+	$token = $_POST['form_token'] ?? '';
+	if (is_string($token) && $token !== '') {
+		$_SESSION['saved_forms'] = array_slice(($_SESSION['saved_forms'] ?? []) + [$token => $url], -20, null, true);
+	}
+	books_json(200, ['redirect' => $url]);
+}
 
 // Handle change password action
 if (isset($_GET['action']) && $_GET['action'] === 'change_password') {
@@ -82,10 +119,26 @@ $next_sort_order_title = ($sort_by === 'title' && $sort_order === 'ASC') ? 'DESC
 
 // Handle POST requests
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+	if ($is_ajax_save) {
+		$error = ''; // a message left from an earlier request is not about this save
+		if (!validate_csrf_token((string)($_POST['csrf_token'] ?? ''))) {
+			books_json(403, ['error' => 'Security token expired. Nothing was saved, please try again.']);
+		}
+		if (isset($_POST['form_user']) && (int)$_POST['form_user'] !== (int)$_SESSION['user_id']) {
+			books_json(409, ['error' => 'You are now logged in as another user. Nothing was saved.']);
+		}
+		$form_token = $_POST['form_token'] ?? '';
+		if (is_string($form_token) && isset($_SESSION['saved_forms'][$form_token])) {
+			books_json(200, ['redirect' => $_SESSION['saved_forms'][$form_token]]);
+		}
+	}
 	verify_csrf();
 	
 	// Books/Authors su za ne-admine samo za pregled
 	if (!is_admin()) {
+		if ($is_ajax_save) {
+			books_json(403, ['error' => 'Access denied']);
+		}
 		http_response_code(403);
 		die('Access denied');
 	}
@@ -110,8 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
 		if ($book_id) {
 			log_action($_SESSION['user_id'], 'add_book', $_SERVER['REMOTE_ADDR'], "Added book ID: $book_id");
-			header('Location: books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
-			exit;
+			books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
 		} else {
 			$error = implode(', ', $bookService->getErrors()) ?: "Failed to add book.";
 		}
@@ -140,8 +192,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
 			if ($bookService->updateBook($id, $bookData, $author_ids)) {
 				log_action($_SESSION['user_id'], 'edit_book', $_SERVER['REMOTE_ADDR'], "Edited book ID: $id");
-				header('Location: books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
-				exit;
+				books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
 			} else {
 				$error = implode(', ', $bookService->getErrors()) ?: "Failed to update book.";
 			}
@@ -203,12 +254,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			error_log("Add process/correct history error: " . $e->getMessage());
 		}
 
+		if ($is_ajax_save && $error !== '') {
+			books_json(422, ['error' => $error]);
+		}
+
 		// Preusmjeri na GET, da osvježavanje ne doda iste zapise povijesti još jednom
 		$_SESSION['flash_error'] = $error;
 		$_SESSION['flash_success'] = $success;
 		$query = $_SERVER['QUERY_STRING'] ?? '';
-		header('Location: books.php' . ($query !== '' ? '?' . $query : ''));
-		exit;
+		books_done('books.php' . ($query !== '' ? '?' . $query : ''));
 	}
 
 	// DELETE BOOK
@@ -219,11 +273,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			$error = "Invalid book ID.";
 		} elseif ($bookService->deleteBook($id)) {
 			log_action($_SESSION['user_id'], 'delete_book', $_SERVER['REMOTE_ADDR'], "Deleted book ID: $id");
-			header('Location: books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
-			exit;
+			books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
 		} else {
 			$error = "Failed to delete book.";
 		}
+	}
+
+	if ($is_ajax_save) {
+		books_json(422, ['error' => $error ?: 'Nothing was saved.']);
 	}
 }
 ?>
@@ -399,7 +456,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 </head>
 <body>
 	<?php include 'header.php'; ?>
-	<div class="container mt-4">
+	<div class="container mt-4" data-form-user="<?php echo (int)$_SESSION['user_id']; ?>">
 		<h1><i class="bi bi-book"></i> Books</h1>
 		
 		<?php if ($error) { ?>
@@ -894,11 +951,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 	<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 	<script src="https://code.jquery.com/ui/1.12.1/jquery-ui.min.js"></script>
 	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+	<script src="js/book_forms.js?v=<?php echo filemtime(__DIR__ . '/js/book_forms.js'); ?>"></script>
 	<script>
 	$(document).ready(function() {
 		// Auto-dismiss alerts
 		setTimeout(function() {
-			$('.alert').fadeOut('slow');
+			$('.alert').not('.alert-keep').fadeOut('slow');
 		}, 5000);
 		
 		/**
@@ -1001,6 +1059,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 						},
 						error: function(xhr, status, error) {
 							console.error(`Autocomplete AJAX error: ${status}, ${error}`);
+							const form = searchField.closest('form')[0];
+							if (xhr.status === 401) {
+								showBookFormMessage(form, 'Your session has expired. What you typed is still here.', true);
+							} else {
+								showBookFormMessage(form, 'Author search failed. Please try again.', false);
+							}
 							response([]);
 						}
 					});
@@ -1110,9 +1174,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 				},
 				error: function(xhr) {
 					if (xhr.status === 401) {
+						$('#history-book-title').text('');
 						const loginUrl = 'login.php?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
 						$('#history-content').empty().append(
-							$('<div class="alert alert-warning">Your session has expired. </div>')
+							$('<div class="alert alert-warning alert-keep">Your session has expired. </div>')
 								.append($('<a class="alert-link">Please log in again</a>').attr('href', loginUrl)));
 						return;
 					}

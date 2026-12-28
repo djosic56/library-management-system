@@ -558,6 +558,117 @@ class CheckApiTest extends TestCase
         }
     }
 
+    // ================= books.php: an expired session must not lose what was typed =================
+
+    /** Session of $userId that was last active 1801 seconds ago. */
+    private function makeIdleSession(int $userId, int $level): string
+    {
+        $sid = self::makeSession($userId, $level, self::$csrfToken);
+        file_put_contents(self::$sessionDir . '/sess_' . $sid, 'last_activity|i:' . (time() - 1801) . ';', FILE_APPEND);
+        return $sid;
+    }
+
+    private function assertExpiredJson(array $response): void
+    {
+        [$code, $headers, $body] = $response;
+        $this->assertSame(401, $code);
+        $this->assertNoRedirectHeader($headers);
+        $this->assertStringContainsString('application/json', implode("\n", $headers));
+        $this->assertStringContainsString('session has expired', json_decode($body, true)['error'] ?? '');
+        $this->assertArrayNotHasKey('history', json_decode($body, true));
+    }
+
+    public function testIdleSessionGets401JsonFromHistoryAuthorSearchAndSessionCheck(): void
+    {
+        foreach ([['get_book_history.php', ['book_id' => 1]], ['books.php', ['autocomplete' => 1, 'q' => 'abc']],
+            ['books.php', ['session_check' => 1]]] as [$page, $query]) {
+            $this->assertExpiredJson($this->get($page, $query, $this->makeIdleSession(self::$adminUserId, 1)));
+        }
+    }
+
+    public function testIdleSessionGets401JsonWhenSavingAndNothingIsSaved(): void
+    {
+        $title = 'tmp_expired_' . bin2hex(random_bytes(4));
+        $this->assertExpiredJson($this->post('books.php', [],
+            ['ajax' => '1', 'add_book' => '1', 'title' => $title, 'csrf_token' => self::$csrfToken],
+            $this->makeIdleSession(self::$adminUserId, 1)));
+        $this->assertSame(0, $this->countBooks($title));
+    }
+
+    public function testDeletedUserCannotSaveAndGets401Json(): void
+    {
+        $id = $this->createTempUser(1);
+        $sid = self::makeSession($id, 1, self::$csrfToken);
+        self::$pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
+        $title = 'tmp_deleted_' . bin2hex(random_bytes(4));
+        $this->assertExpiredJson($this->post('books.php', [],
+            ['ajax' => '1', 'add_book' => '1', 'title' => $title, 'csrf_token' => self::$csrfToken], $sid));
+        $this->assertSame(0, $this->countBooks($title));
+    }
+
+    public function testSessionCheckReturnsTheCurrentTokenAndUser(): void
+    {
+        [$code, , $body] = $this->get('books.php', ['session_check' => 1], self::$adminSid);
+        $this->assertSame(200, $code);
+        $this->assertSame(['csrf_token' => self::$csrfToken, 'user_id' => self::$adminUserId], json_decode($body, true));
+    }
+
+    public function testRepeatedAjaxSaveOfTheSameFormAddsOneBookWithUnchangedText(): void
+    {
+        $title = 'tmp_repeat_' . bin2hex(random_bytes(4));
+        $note = "Čćšžđ ČĆŠŽĐ & <b> \"navodnici\" – drugi red";
+        $form = ['ajax' => '1', 'add_book' => '1', 'title' => $title, 'note' => $note, 'form_token' => bin2hex(random_bytes(8)),
+            'form_user' => (string) self::$adminUserId, 'csrf_token' => self::$csrfToken];
+        try {
+            foreach ([1, 2] as $attempt) {
+                [$code, , $body] = $this->post('books.php', ['page' => 1], $form, self::$adminSid);
+                $this->assertSame(200, $code, "attempt $attempt: $body");
+                $this->assertStringStartsWith('books.php', json_decode($body, true)['redirect'] ?? '');
+            }
+            $this->assertSame(1, $this->countBooks($title));
+            $stmt = self::$pdo->prepare('SELECT note FROM book WHERE title = ?');
+            $stmt->execute([$title]);
+            $this->assertSame($note, $stmt->fetchColumn());
+        } finally {
+            $stmt = self::$pdo->prepare('SELECT id FROM book WHERE title = ?');
+            $stmt->execute([$title]);
+            foreach ($stmt->fetchAll(\PDO::FETCH_COLUMN) as $id) {
+                self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Added book ID: $id"]);
+                self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$id]);
+            }
+        }
+    }
+
+    public function testFormOpenedByAnotherUserIsNotSaved(): void
+    {
+        $title = 'tmp_other_' . bin2hex(random_bytes(4));
+        [$code, , $body] = $this->post('books.php', [], ['ajax' => '1', 'add_book' => '1', 'title' => $title,
+            'form_user' => (string) (self::$adminUserId + 1), 'csrf_token' => self::$csrfToken], self::$adminSid);
+        $this->assertSame(409, $code);
+        $this->assertStringContainsString('another user', json_decode($body, true)['error'] ?? '');
+        $this->assertSame(0, $this->countBooks($title));
+    }
+
+    public function testAjaxSaveReportsValidationAndTokenErrorsAsJson(): void
+    {
+        [$code, , $body] = $this->post('books.php', [],
+            ['ajax' => '1', 'add_book' => '1', 'title' => '', 'csrf_token' => self::$csrfToken], self::$adminSid);
+        $this->assertSame(422, $code);
+        $this->assertNotEmpty(json_decode($body, true)['error'] ?? '');
+
+        [$code, , $body] = $this->post('books.php', [],
+            ['ajax' => '1', 'add_book' => '1', 'title' => 'x', 'csrf_token' => 'wrong'], self::$adminSid);
+        $this->assertSame(403, $code);
+        $this->assertNotEmpty(json_decode($body, true)['error'] ?? '');
+    }
+
+    private function countBooks(string $title): int
+    {
+        $stmt = self::$pdo->prepare('SELECT COUNT(*) FROM book WHERE title = ?');
+        $stmt->execute([$title]);
+        return (int) $stmt->fetchColumn();
+    }
+
     public function testNonAdminPostDoesNotChangeTheBookRow(): void
     {
         $title = 'tmp_readonly_' . bin2hex(random_bytes(4));
