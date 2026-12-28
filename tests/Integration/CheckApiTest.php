@@ -337,6 +337,21 @@ class CheckApiTest extends TestCase
         $this->assertStringContainsString('session has expired', json_decode($body, true)['error'] ?? '');
     }
 
+    public function testHistoryWithoutSessionReturns401JsonWithoutRedirect(): void
+    {
+        [$code, $headers, $body] = $this->get('get_book_history.php', ['book_id' => 1], null);
+        $this->assertSame(401, $code);
+        $this->assertNoRedirectHeader($headers);
+        $this->assertStringContainsString('session has expired', json_decode($body, true)['error'] ?? '');
+    }
+
+    public function testHistoryWithValidSessionStillReturnsJson(): void
+    {
+        [$code, , $body] = $this->get('get_book_history.php', ['book_id' => 1], self::$nonAdminSid);
+        $this->assertSame(200, $code);
+        $this->assertTrue(json_decode($body, true)['success'] ?? null);
+    }
+
     // ================= Logged-in non-admin users have the same PDF/Check access as admins =================
 
     #[DataProvider('apis')]

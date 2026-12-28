@@ -1108,7 +1108,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 						$('#history-content').html('<div class="alert alert-info">No history found for this book.</div>');
 					}
 				},
-				error: function() {
+				error: function(xhr) {
+					if (xhr.status === 401) {
+						const loginUrl = 'login.php?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
+						$('#history-content').empty().append(
+							$('<div class="alert alert-warning">Your session has expired. </div>')
+								.append($('<a class="alert-link">Please log in again</a>').attr('href', loginUrl)));
+						return;
+					}
 					$('#history-content').html('<div class="alert alert-danger">Error loading history.</div>');
 				}
 			});
