@@ -30,8 +30,9 @@ function openPage() {
 	const form = {
 		fields: {}, dataset: {}, button,
 		getAttribute: () => 'POST',
-		querySelector: selector => (selector === '.modal-body' ? body : button),
+		querySelector: selector => (selector === '.modal-body' ? body : selector === '[name="version"]' ? version : button),
 	};
+	const version = { set value(value) { form.fields.version = value; } };
 	const modal = {
 		querySelector: selector => (selector === '.modal-body' ? body : { value: form.fields.id }),
 		querySelectorAll: selector => (selector === 'form' ? [form] : (body.message ? [body.message] : [])),
@@ -100,6 +101,28 @@ test('A02: after a conflict an edited book can be saved again, a new book cannot
 		}
 		assert.equal(tokens[0] !== tokens[1], tokenChanges, kind);
 	}
+});
+
+test('R03: after a conflict the edit continues from the version the server names', async () => {
+	const page = openPage();
+	page.open({ edit_book: '1', id: 'A', version: 'opened' });
+	page.submit();
+	page.requests[0].answer(200, session);
+	await settle();
+	page.requests[1].answer(409, { error: 'Not saved', conflict: true, version: 'saved' });
+	await settle();
+	page.submit();
+	page.requests[2].answer(200, session);
+	await settle();
+	assert.equal(page.requests[3].body.version, 'saved');
+
+	// Changed by someone else: no new version is offered, so Save again cannot overwrite it
+	page.requests[3].answer(409, { error: 'Changed' });
+	await settle();
+	page.submit();
+	page.requests[4].answer(200, session);
+	await settle();
+	assert.equal(page.requests[5].body.version, 'saved');
 });
 
 test('an unchanged save after a lost answer keeps its token', async () => {

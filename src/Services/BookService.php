@@ -18,6 +18,9 @@ class BookService implements BookServiceInterface
     private Validator $validator;
     private Database $database;
 
+    /** What the last updateBook() found or did */
+    private array $lastUpdate = [];
+
     public function __construct(Database $database)
     {
         $this->database = $database;
@@ -152,9 +155,44 @@ class BookService implements BookServiceInterface
     }
 
     /**
-     * Create new book
+     * Get the roles a person can have on a book
+     * @return array<int, string> name by role ID
      */
-    public function createBook(array $data, array $authorIds = []): ?int
+    public function getRoles(): array
+    {
+        return $this->bookRepository->getRoles();
+    }
+
+    /**
+     * Fingerprint of everything the edit form can change. If it differs, someone changed the book.
+     * @param array $authors rows with id and id_tip
+     */
+    public function bookVersion(array $book, array $authors): string
+    {
+        $fields = [];
+        foreach (['id', 'title', 'pages', 'date_start', 'date_finish', 'id_status', 'id_formating', 'invoice', 'note'] as $field) {
+            $fields[] = (string) ($book[$field] ?? '');
+        }
+        $roles = array_map('intval', array_column($authors, 'id_tip', 'id'));
+        ksort($roles);
+
+        return hash('sha256', serialize([$fields, $roles]));
+    }
+
+    /**
+     * @return array{outdated: bool, version: ?string, role_changes: array<int, array{int, int}>}
+     *         role_changes: [old role ID, new role ID] by author ID
+     */
+    public function getLastUpdate(): array
+    {
+        return $this->lastUpdate + ['outdated' => false, 'version' => null, 'role_changes' => []];
+    }
+
+    /**
+     * Create new book
+     * @param array<int, int> $authorRoles role ID by author ID
+     */
+    public function createBook(array $data, array $authorRoles = []): ?int
     {
         if (!$this->validateBook($data)) {
             return null;
@@ -179,10 +217,8 @@ class BookService implements BookServiceInterface
             $bookId = $this->bookRepository->insert($bookData);
 
             // Add authors
-            if (!empty($authorIds)) {
-                foreach ($authorIds as $authorId) {
-                    $this->bookRepository->addAuthor($bookId, $authorId);
-                }
+            foreach ($authorRoles as $authorId => $roleId) {
+                $this->bookRepository->addAuthor($bookId, $authorId, $roleId);
             }
 
             // Add history if status is set
@@ -203,10 +239,13 @@ class BookService implements BookServiceInterface
     }
 
     /**
-     * Update book
+     * Update book, unless it was changed since $version was read
+     * @param array<int, int> $authorRoles role ID by author ID; anyone who is not listed is removed
+     * @param string $version bookVersion() of the book that the changes were made on
      */
-    public function updateBook(int $bookId, array $data, array $authorIds = []): bool
+    public function updateBook(int $bookId, array $data, array $authorRoles, string $version): bool
     {
+        $this->lastUpdate = [];
         if (!$this->validateBook($data, true)) {
             return false;
         }
@@ -214,8 +253,16 @@ class BookService implements BookServiceInterface
         try {
             $this->database->beginTransaction();
 
+            // Locked first, so that of two saves at the same moment the second one sees the first
+            $oldBook = $this->bookRepository->findForUpdate($bookId);
+            $oldAuthors = $this->bookRepository->getBookAuthors($bookId);
+            if ($oldBook === null || !hash_equals($this->bookVersion($oldBook, $oldAuthors), $version)) {
+                $this->database->rollback();
+                $this->lastUpdate = ['outdated' => true];
+                return false;
+            }
+
             // Get old status for history tracking
-            $oldBook = $this->bookRepository->find($bookId);
             $oldStatus = $oldBook['id_status'] ?? null;
 
             // Prepare book data
@@ -233,13 +280,19 @@ class BookService implements BookServiceInterface
             // Update book
             $this->bookRepository->update($bookId, $bookData);
 
-            // Update authors: only the differences, so that everyone who stays keeps their role
-            $currentIds = array_map('intval', array_column($this->bookRepository->getBookAuthors($bookId), 'id'));
-            foreach (array_diff($currentIds, $authorIds) as $authorId) {
+            // Update authors: only the differences, so that everyone else stays as they were
+            $oldRoles = array_map('intval', array_column($oldAuthors, 'id_tip', 'id'));
+            $roleChanges = [];
+            foreach (array_diff_key($oldRoles, $authorRoles) as $authorId => $roleId) {
                 $this->bookRepository->removeAuthor($bookId, $authorId);
             }
-            foreach (array_diff(array_unique($authorIds), $currentIds) as $authorId) {
-                $this->bookRepository->addAuthor($bookId, $authorId);
+            foreach ($authorRoles as $authorId => $roleId) {
+                if (!isset($oldRoles[$authorId])) {
+                    $this->bookRepository->addAuthor($bookId, $authorId, $roleId);
+                } elseif ($oldRoles[$authorId] !== $roleId) {
+                    $this->bookRepository->setAuthorRole($bookId, $authorId, $roleId);
+                    $roleChanges[$authorId] = [$oldRoles[$authorId], $roleId];
+                }
             }
 
             // Add history if status changed
@@ -248,7 +301,10 @@ class BookService implements BookServiceInterface
                 $this->addHistory($bookId, $newStatus);
             }
 
+            $newVersion = $this->bookVersion($this->bookRepository->find($bookId), $this->bookRepository->getBookAuthors($bookId));
+
             $this->database->commit();
+            $this->lastUpdate = ['version' => $newVersion, 'role_changes' => $roleChanges];
 
             return true;
         } catch (\Exception $e) {

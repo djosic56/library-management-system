@@ -63,14 +63,26 @@ CREATE TABLE IF NOT EXISTS `book` (
   CONSTRAINT `book_ibfk_2` FOREIGN KEY (`id_formating`) REFERENCES `formating` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Roles of a person on a book
+CREATE TABLE IF NOT EXISTS `tip` (
+  `id` int(11) NOT NULL,
+  `name` varchar(20) NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO `tip` (`id`, `name`) VALUES (1, 'author'), (2, 'coauthor'), (3, 'contact'), (4, 'editor');
+
 -- Book-Author relationship table
 CREATE TABLE IF NOT EXISTS `book_author` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `id_book` int(11) NOT NULL,
   `id_author` int(11) NOT NULL,
+  `id_tip` int(11) NOT NULL,
   PRIMARY KEY (`id`),
-  KEY `id_book` (`id_book`),
+  UNIQUE KEY `uq_book_author` (`id_book`,`id_author`),
   KEY `id_author` (`id_author`),
+  KEY `idx_ba_tip` (`id_tip`),
+  CONSTRAINT `fk_ba_tip` FOREIGN KEY (`id_tip`) REFERENCES `tip` (`id`) ON UPDATE CASCADE,
   CONSTRAINT `book_author_ibfk_1` FOREIGN KEY (`id_book`) REFERENCES `book` (`id`) ON DELETE CASCADE,
   CONSTRAINT `book_author_ibfk_2` FOREIGN KEY (`id_author`) REFERENCES `author` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

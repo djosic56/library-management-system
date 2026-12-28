@@ -49,13 +49,16 @@ interface BookServiceInterface extends ServiceInterface
 
     /**
      * Create new book
+     * @param array<int, int> $authorRoles role ID by author ID
      */
-    public function createBook(array $data, array $authorIds = []): ?int;
+    public function createBook(array $data, array $authorRoles = []): ?int;
 
     /**
-     * Update book
+     * Update book, unless it was changed since $version was read
+     * @param array<int, int> $authorRoles role ID by author ID; anyone who is not listed is removed
+     * @param string $version bookVersion() of the book that the changes were made on
      */
-    public function updateBook(int $bookId, array $data, array $authorIds = []): bool;
+    public function updateBook(int $bookId, array $data, array $authorRoles, string $version): bool;
 
     /**
      * Delete book

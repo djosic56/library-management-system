@@ -43,7 +43,7 @@ $newBookData = [
     'note' => 'Sample note'
 ];
 
-$bookId = $bookService->createBook($newBookData, authorIds: [1, 2]);
+$bookId = $bookService->createBook($newBookData, authorRoles: [1 => 1, 2 => 4]); // author ID => role ID
 
 if (!$bookId) {
     // Validation failed
@@ -59,7 +59,8 @@ $updateData = [
     'id_status' => 2
 ];
 
-$success = $bookService->updateBook(1, $updateData, authorIds: [1, 3]);
+$version = $bookService->bookVersion($bookService->getBook(1), $bookService->getBookAuthors(1));
+$success = $bookService->updateBook(1, $updateData, authorRoles: [1 => 1, 3 => 2], version: $version);
 
 // Delete book
 $bookService->deleteBook($bookId);

@@ -194,7 +194,7 @@ class BookRepository extends Repository implements BookRepositoryInterface
      */
     public function getBookAuthors(int $bookId): array
     {
-        $sql = "SELECT a.id, a.email, CONCAT(a.fname, ' ', a.name) as name
+        $sql = "SELECT a.id, a.email, CONCAT(a.fname, ' ', a.name) as name, ba.id_tip
                 FROM author a
                 JOIN book_author ba ON a.id = ba.id_author
                 WHERE ba.id_book = ?";
@@ -214,7 +214,7 @@ class BookRepository extends Repository implements BookRepositoryInterface
         }
 
         $placeholders = implode(',', array_fill(0, count($bookIds), '?'));
-        $sql = "SELECT ba.id_book, a.id, a.email, CONCAT(a.fname, ' ', a.name) as name
+        $sql = "SELECT ba.id_book, a.id, a.email, CONCAT(a.fname, ' ', a.name) as name, ba.id_tip
                 FROM author a
                 JOIN book_author ba ON a.id = ba.id_author
                 WHERE ba.id_book IN ($placeholders)
@@ -240,6 +240,32 @@ class BookRepository extends Repository implements BookRepositoryInterface
     {
         $sql = "INSERT INTO book_author (id_book, id_author, id_tip) VALUES (?, ?, ?)";
         return $this->execute($sql, [$bookId, $authorId, $tipId]);
+    }
+
+    /**
+     * Change the role of one author of a book
+     */
+    public function setAuthorRole(int $bookId, int $authorId, int $tipId): bool
+    {
+        $sql = "UPDATE book_author SET id_tip = ? WHERE id_book = ? AND id_author = ?";
+        return $this->execute($sql, [$tipId, $bookId, $authorId]);
+    }
+
+    /**
+     * Get the roles a person can have on a book
+     * @return array<int, string> name by role ID
+     */
+    public function getRoles(): array
+    {
+        return array_map('trim', array_column($this->query("SELECT id, name FROM tip ORDER BY id"), 'name', 'id'));
+    }
+
+    /**
+     * Get a book and keep others from changing it until the transaction ends
+     */
+    public function findForUpdate(int $bookId): ?array
+    {
+        return $this->query("SELECT * FROM book WHERE id = ? FOR UPDATE", [$bookId])[0] ?? null;
     }
 
     /**

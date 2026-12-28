@@ -63,6 +63,7 @@
 		return {
 			error: (data && data.error) || 'Server error. Please check whether the change was saved.',
 			conflict: Boolean(data && data.conflict),
+			version: data && data.version,
 		};
 	}
 
@@ -108,6 +109,8 @@
 		// An edit may be sent again as a new change; a new book may not, or it would be added twice
 		if (result.conflict && body.has('edit_book')) {
 			delete form.dataset.formToken;
+			// The book as this form saved it; if someone else has changed it since, the server still refuses
+			if (result.version) form.querySelector('[name="version"]').value = result.version;
 		}
 		if (result.expired) {
 			showMessage(form, 'Your session has expired. Nothing was saved, and what you typed is still here.', true);

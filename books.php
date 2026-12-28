@@ -31,8 +31,35 @@ function books_form_hash(): string
 	return hash('sha256', serialize(array_diff_key($_POST, array_flip(['ajax', 'csrf_token', 'form_token', 'form_user']))));
 }
 
+const BOOKS_BAD_AUTHORS = 'The list of authors did not arrive complete. Nothing was saved. Copy your changes, reload the page and try again.';
+
+/**
+ * Reads the hidden field "author ID:role ID,…". Null when it is missing or any part of it is wrong,
+ * so that a damaged form can never remove authors or turn their roles into something else.
+ * @return array<int, int>|null role ID by author ID
+ */
+function books_posted_authors(array $roles): ?array
+{
+	$list = $_POST['selected-authors'] ?? null;
+	if (!is_string($list)) {
+		return null;
+	}
+	$authors = [];
+	foreach ($list === '' ? [] : explode(',', $list) as $item) {
+		if (!preg_match('/^([1-9]\d{0,8}):([1-9]\d{0,8})$/D', $item, $m)) {
+			return null;
+		}
+		[$id, $role] = [(int)$m[1], (int)$m[2]];
+		if (!isset($roles[$role]) || ($authors[$id] ?? $role) !== $role) {
+			return null;
+		}
+		$authors[$id] = $role;
+	}
+	return $authors;
+}
+
 /** After a successful change: redirect, or tell js/book_forms.js where to go. */
-function books_done(string $url): never
+function books_done(string $url, ?string $version = null): never
 {
 	global $is_ajax_save;
 	if (!$is_ajax_save) {
@@ -42,7 +69,7 @@ function books_done(string $url): never
 	// Remember the form, so that a repeated Save after a lost answer does not add it twice
 	$token = $_POST['form_token'] ?? '';
 	if (is_string($token) && $token !== '') {
-		$_SESSION['saved_forms'] = array_slice(($_SESSION['saved_forms'] ?? []) + [$token => ['url' => $url, 'hash' => books_form_hash()]], -20, null, true);
+		$_SESSION['saved_forms'] = array_slice(($_SESSION['saved_forms'] ?? []) + [$token => ['url' => $url, 'hash' => books_form_hash(), 'version' => $version]], -20, null, true);
 	}
 	books_json(200, ['redirect' => $url]);
 }
@@ -89,6 +116,7 @@ try {
 	$total_books = $bookService->getBooksCount($search_title, $search_author, $filter_status !== '' ? (int)$filter_status : null, $filter_invoice !== '' ? (int)$filter_invoice : null);
 	$statuses = get_statuses();
 	$formatings = get_formatings();
+	$author_roles = $bookService->getRoles();
 
 	// Get recent authors
 	$recent_authors = $authorService->getRecent(5);
@@ -100,6 +128,7 @@ try {
 	// Assign authors to each book
 	foreach ($books as &$book) {
 		$book['authors_list'] = $authorsMap[$book['id']] ?? [];
+		$book['version'] = $bookService->bookVersion($book, $book['authors_list']);
 		$book['authors'] = !empty($book['authors_list']) ? implode(', ', array_column($book['authors_list'], 'name')) : 'None';
 		$book['note'] = $book['note'] ?? '';
 	}
@@ -140,7 +169,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 				books_json(200, ['redirect' => $saved['url']]);
 			}
 			// The first Save went through, its answer was lost, and the form was changed since
-			books_json(409, ['conflict' => true, 'error' => isset($_POST['add_book'])
+			books_json(409, ['conflict' => true, 'version' => $saved['version'] ?? null, 'error' => isset($_POST['add_book'])
 				? 'This book was already added, but your later changes were not saved. Copy them, close this form, reload the page and edit the book.'
 				: 'Your previous Save went through, but the changes you made after it were not saved. Click Save again to save them.']);
 		}
@@ -169,12 +198,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			'note' => trim($_POST['note'] ?? '')
 		];
 
-		$authors = trim($_POST['selected-authors'] ?? '');
-		$author_ids = array_filter(array_map('intval', explode(',', $authors)), fn($id) => $id > 0);
+		$authors = books_posted_authors($author_roles);
+		$book_id = $authors === null ? null : $bookService->createBook($bookData, $authors);
 
-		$book_id = $bookService->createBook($bookData, $author_ids);
-
-		if ($book_id) {
+		if ($authors === null) {
+			$error = BOOKS_BAD_AUTHORS;
+		} elseif ($book_id) {
 			log_action($_SESSION['user_id'], 'add_book', $_SERVER['REMOTE_ADDR'], "Added book ID: $book_id");
 			books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
 		} else {
@@ -200,12 +229,24 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 				'note' => trim($_POST['note'] ?? '')
 			];
 
-			$authors = trim($_POST['selected-authors'] ?? '');
-			$author_ids = array_filter(array_map('intval', explode(',', $authors)), fn($id) => $id > 0);
+			$authors = books_posted_authors($author_roles);
+			$version = is_string($_POST['version'] ?? null) ? $_POST['version'] : '';
 
-			if ($bookService->updateBook($id, $bookData, $author_ids)) {
+			if ($authors === null) {
+				$error = BOOKS_BAD_AUTHORS;
+			} elseif ($bookService->updateBook($id, $bookData, $authors, $version)) {
+				$update = $bookService->getLastUpdate();
 				log_action($_SESSION['user_id'], 'edit_book', $_SERVER['REMOTE_ADDR'], "Edited book ID: $id");
-				books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order);
+				foreach ($update['role_changes'] as $author_id => [$old_role, $new_role]) {
+					log_action($_SESSION['user_id'], 'change_author_role', $_SERVER['REMOTE_ADDR'],
+						"Book ID: $id, author ID: $author_id, role: {$author_roles[$old_role]} -> {$author_roles[$new_role]}");
+				}
+				books_done('books.php?page=' . $page . '&sort_by=' . $sort_by . '&sort_order=' . $sort_order, $update['version']);
+			} elseif ($bookService->getLastUpdate()['outdated']) {
+				$error = 'This book was changed or deleted after you opened it. Nothing was saved. Copy your changes, reload the page and edit the book again.';
+				if ($is_ajax_save) {
+					books_json(409, ['error' => $error]);
+				}
 			} else {
 				$error = implode(', ', $bookService->getErrors()) ?: "Failed to update book.";
 			}
@@ -343,6 +384,16 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 		fieldset[disabled] .form-check-input ~ .form-check-label { opacity: 1; }
 		fieldset[disabled] label .text-danger { display: none; }
 		fieldset[disabled] .chip-remove { display: none; }
+		.author-chip .chip-role {
+			margin-left: 8px;
+			padding: 1px 4px;
+			border: 0;
+			border-radius: 6px;
+			background: #fff;
+			color: #212529;
+			font-size: 0.8125rem;
+		}
+		fieldset[disabled] .chip-role { appearance: none; opacity: 1; }
 		fieldset[disabled] .author-chips-container:empty::before { content: "No authors"; }
 		.author-chip .chip-remove:hover {
 			opacity: 1;
@@ -655,6 +706,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 								</button>
 								<button type="button" class="btn btn-sm <?php echo is_admin() ? 'btn-primary' : 'btn-outline-primary'; ?>" data-bs-toggle="modal" data-bs-target="#editBookModal"
 										data-id="<?php echo $book['id']; ?>"
+										data-version="<?php echo $book['version']; ?>"
 										data-title="<?php echo htmlspecialchars($book['title']); ?>"
 										data-pages="<?php echo $book['pages']; ?>"
 										data-date_start="<?php echo $book['date_start']; ?>"
@@ -836,6 +888,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 						<fieldset<?php echo is_admin() ? '' : ' disabled'; ?>>
 						<?php if (is_admin()) { ?><input type="hidden" name="edit_book" value="1"><?php } ?>
 						<input type="hidden" name="id" id="edit-book-id">
+						<input type="hidden" name="version" id="edit-book-version">
 						
 						<div class="mb-3">
 							<label class="form-label">Title <span class="text-danger">*</span></label>
@@ -972,10 +1025,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			$('.alert').not('.alert-keep').fadeOut('slow');
 		}, 5000);
 		
+		const authorRoles = <?php echo json_encode($author_roles ?? [], JSON_HEX_TAG | JSON_FORCE_OBJECT); ?>;
+		const DEFAULT_ROLE = 1; // author
+
 		/**
 		 * Add author chip to container
 		 */
-		function addAuthorChip(modalPrefix, authorId, authorName) {
+		function addAuthorChip(modalPrefix, authorId, authorName, roleId = DEFAULT_ROLE) {
 			// Validate inputs
 			if (!authorId || !authorName || !Number.isInteger(parseInt(authorId))) {
 				console.error(`Invalid author data: ID=${authorId}, Name=${authorName}`);
@@ -988,10 +1044,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 				return false;
 			}
 			
+			const role = $('<select class="chip-role"></select>').attr('aria-label', 'Role of ' + authorName)
+				.append(Object.entries(authorRoles).map(([id, name]) => new Option(name, id)))
+				.val(roleId);
+
 			// Create chip
 			const chip = $('<span class="author-chip"></span>').attr('data-author-id', authorId)
 				.append('<i class="bi bi-person-fill"></i> ')
 				.append(document.createTextNode(authorName + ' '))
+				.append(role)
 				.append($('<span class="chip-remove">&times;</span>').attr('data-author-id', authorId));
 			
 			$(`#${modalPrefix}author-chips`).append(chip);
@@ -1003,16 +1064,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 		}
 
 		/**
-		 * Update hidden input with selected author IDs
+		 * Update hidden input with "author ID:role ID,…"
 		 */
 		function updateHiddenAuthors(modalPrefix) {
 			const authorIds = $(`#${modalPrefix}author-chips .author-chip`)
 				.map(function() {
-					const id = $(this).data('author-id');
-					return Number.isInteger(parseInt(id)) ? id : null;
+					return $(this).data('author-id') + ':' + $(this).find('.chip-role').val();
 				})
 				.get()
-				.filter(id => id !== null)
 				.join(',');
 			
 			$(`#${modalPrefix}selected-authors`).val(authorIds);
@@ -1148,10 +1207,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			const modalPrefix = $(this).closest('.modal').find('input[name="add_book"]').length ? 'add-' : '';
 
 			console.log(`Removing author chip: ${authorId}`);
-			$(this).parent('.author-chip').fadeOut(200, function() {
-				$(this).remove();
-				updateHiddenAuthors(modalPrefix);
-			});
+			// At once: a Save right after the click must not still include this person
+			$(this).parent('.author-chip').remove();
+			updateHiddenAuthors(modalPrefix);
+		});
+
+		$(document).on('change', '.chip-role', function() {
+			updateHiddenAuthors($(this).closest('.author-chips-container').attr('id') === 'add-author-chips' ? 'add-' : '');
 		});
 
 		/**
@@ -1208,6 +1270,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			
 			// Populate form fields
 			modal.find('#edit-book-id').val(button.data('id'));
+			modal.find('#edit-book-version').val(button.attr('data-version'));
 			modal.find('#edit-book-title').val(button.data('title'));
 			modal.find('#edit-book-pages').val(button.data('pages'));
 			modal.find('#edit-book-date_start').val(button.data('date_start'));
@@ -1222,12 +1285,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			
 			// Load authors
 			const authorsData = button.data('authors');
+			$('#editBookForm').data('had-authors', Boolean(authorsData && authorsData.length));
 			console.log('Loading authors for edit:', authorsData);
 			
 			if (authorsData && Array.isArray(authorsData)) {
 				authorsData.forEach(function(author) {
 					if (author.id && author.name) {
-						addAuthorChip('', author.id, author.name);
+						addAuthorChip('', author.id, author.name, author.id_tip);
 					} else {
 						console.warn(`Invalid author data: ID=${author.id}, Name=${author.name}`);
 					}
@@ -1269,8 +1333,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			const authorIds = $('#selected-authors').val();
 			console.log('Submitting edit form, selected-authors:', authorIds || 'none');
 			
-			if (!authorIds) {
-				console.warn('No authors selected for submission');
+			if (!authorIds && $(this).data('had-authors') && !confirm('Remove all authors from this book?')) {
+				e.preventDefault(); // js/book_forms.js then leaves the form as it is
 			}
 		});
 

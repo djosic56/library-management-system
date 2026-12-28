@@ -618,7 +618,7 @@ class CheckApiTest extends TestCase
         $title = 'tmp_repeat_' . bin2hex(random_bytes(4));
         $note = "Čćšžđ ČĆŠŽĐ & <b> \"navodnici\" – drugi red";
         $form = ['ajax' => '1', 'add_book' => '1', 'title' => $title, 'note' => $note, 'form_token' => bin2hex(random_bytes(8)),
-            'form_user' => (string) self::$adminUserId, 'csrf_token' => self::$csrfToken];
+            'selected-authors' => '', 'form_user' => (string) self::$adminUserId, 'csrf_token' => self::$csrfToken];
         try {
             foreach ([1, 2] as $attempt) {
                 [$code, , $body] = $this->post('books.php', ['page' => 1], $form, self::$adminSid);
@@ -645,7 +645,7 @@ class CheckApiTest extends TestCase
         self::$pdo->prepare('INSERT INTO book (title, note) VALUES (?, ?)')->execute([$title, 'old']);
         $id = (int) self::$pdo->lastInsertId();
         $form = ['ajax' => '1', 'edit_book' => '1', 'id' => (string) $id, 'title' => $title, 'note' => 'first',
-            'form_token' => bin2hex(random_bytes(8)), 'csrf_token' => self::$csrfToken];
+            'selected-authors' => '', 'version' => $this->bookVersion($title), 'form_token' => bin2hex(random_bytes(8)), 'csrf_token' => self::$csrfToken];
         $note = function () use ($id) {
             $stmt = self::$pdo->prepare('SELECT note FROM book WHERE id = ?');
             $stmt->execute([$id]);
@@ -665,7 +665,10 @@ class CheckApiTest extends TestCase
             [$code] = $this->post('books.php', [], $form, self::$adminSid);
             $this->assertSame(200, $code, 'The same content again is only a repeated Save');
 
-            [$code] = $this->post('books.php', [], ['note' => 'second', 'form_token' => bin2hex(random_bytes(8))] + $form, self::$adminSid);
+            // The answer brings the version made by the first Save, so that Save again is not taken for an outdated form
+            $this->assertSame($this->bookVersion($title), $answer['version'] ?? null);
+            [$code] = $this->post('books.php', [], ['note' => 'second', 'version' => $answer['version'],
+                'form_token' => bin2hex(random_bytes(8))] + $form, self::$adminSid);
             $this->assertSame([200, 'second'], [$code, $note()]);
         } finally {
             self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Edited book ID: $id"]);
@@ -673,7 +676,19 @@ class CheckApiTest extends TestCase
         }
     }
 
-    public function testEditingABookKeepsTheRolesOfItsAuthors(): void
+    /** The version that the Edit button of the only book with this title carries. */
+    private function bookVersion(string $title): string
+    {
+        [, , $html] = $this->get('books.php', ['search_title' => $title], self::$adminSid);
+        $this->assertSame(1, preg_match_all('/data-version="([0-9a-f]{64})"/', $html, $m), 'One Edit button with a version');
+        return $m[1][0];
+    }
+
+    /**
+     * Calls $test(book id, title, [role name => author id]) with a book that has one person in every role
+     * and a fifth person, "new", who is not on the book. Everything is deleted afterwards.
+     */
+    private function withBookAndRoles(callable $test): void
     {
         $tag = 'tmp_roles_' . bin2hex(random_bytes(4));
         $people = [];
@@ -681,34 +696,158 @@ class CheckApiTest extends TestCase
             self::$pdo->prepare('INSERT INTO author (fname, name) VALUES (?, ?)')->execute([$tag, $person]);
             $people[$person] = (int) self::$pdo->lastInsertId();
         }
-        self::$pdo->prepare('INSERT INTO book (title) VALUES (?)')->execute([$tag]);
+        self::$pdo->prepare('INSERT INTO book (title, pages) VALUES (?, 100)')->execute([$tag]);
         $id = (int) self::$pdo->lastInsertId();
         foreach (['author' => 1, 'coauthor' => 2, 'contact' => 3, 'editor' => 4] as $person => $role) {
             self::$pdo->prepare('INSERT INTO book_author (id_book, id_author, id_tip) VALUES (?, ?, ?)')
                 ->execute([$id, $people[$person], $role]);
         }
-        $save = function (array $names) use ($id, $tag, $people) {
-            [$code, , $body] = $this->post('books.php', [], ['ajax' => '1', 'edit_book' => '1', 'id' => (string) $id,
-                'title' => $tag, 'pages' => '120', 'csrf_token' => self::$csrfToken,
-                'selected-authors' => implode(',', array_map(fn($name) => $people[$name], $names))], self::$adminSid);
-            $this->assertSame(200, $code, $body);
-            $stmt = self::$pdo->prepare('SELECT a.name, ba.id_tip FROM book_author ba JOIN author a ON a.id = ba.id_author
-                WHERE ba.id_book = ? ORDER BY a.name');
-            $stmt->execute([$id]);
-            return array_map('intval', $stmt->fetchAll(\PDO::FETCH_KEY_PAIR));
-        };
         try {
-            $this->assertSame(['author' => 1, 'coauthor' => 2, 'contact' => 3, 'editor' => 4],
-                $save(['editor', 'author', 'contact', 'coauthor']), 'Only the pages were changed');
-            $this->assertSame(['author' => 1, 'contact' => 3, 'editor' => 4, 'new' => 1],
-                $save(['author', 'contact', 'editor', 'new']), 'One person removed, one added');
-            $this->assertSame(['editor' => 4], $save(['editor', 'editor']), 'The same person sent twice');
-            $this->assertSame([], $save([]), 'All removed');
+            $test($id, $tag, $people);
         } finally {
-            self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Edited book ID: $id"]);
+            self::$pdo->prepare('DELETE FROM user_log WHERE details = ? OR details LIKE ?')->execute(["Edited book ID: $id", "Book ID: $id,%"]);
             self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$id]);
             self::$pdo->prepare('DELETE FROM author WHERE fname = ?')->execute([$tag]);
         }
+    }
+
+    /** @return array{int, array} HTTP status and decoded answer */
+    private function saveBook(int $id, string $title, array $fields): array
+    {
+        [$code, , $body] = $this->post('books.php', [], $fields + ['ajax' => '1', 'edit_book' => '1', 'id' => (string) $id,
+            'title' => $title, 'pages' => '120', 'csrf_token' => self::$csrfToken], self::$adminSid);
+        return [$code, json_decode($body, true) ?? ['raw' => $body]];
+    }
+
+    /** @return array<string, int> role by the name of the person */
+    private function rolesOf(int $bookId): array
+    {
+        $stmt = self::$pdo->prepare('SELECT a.name, ba.id_tip FROM book_author ba JOIN author a ON a.id = ba.id_author
+            WHERE ba.id_book = ? ORDER BY a.name');
+        $stmt->execute([$bookId]);
+        return array_map('intval', $stmt->fetchAll(\PDO::FETCH_KEY_PAIR));
+    }
+
+    private const ALL_ROLES = ['author' => 1, 'coauthor' => 2, 'contact' => 3, 'editor' => 4];
+
+    /** The value of the hidden field: "author id:role id,…" */
+    private static function authorsField(array $people, array $roles): string
+    {
+        return implode(',', array_map(fn($name) => $people[$name] . ':' . $roles[$name], array_keys($roles)));
+    }
+
+    public function testEditSavesTheChosenRolesAndLeavesTheOthersAlone(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $save = function (array $roles) use ($id, $title, $people) {
+                [$code, $answer] = $this->saveBook($id, $title,
+                    ['selected-authors' => self::authorsField($people, $roles), 'version' => $this->bookVersion($title)]);
+                $this->assertSame(200, $code, json_encode($answer));
+                return $this->rolesOf($id);
+            };
+            $links = fn() => self::$pdo->query("SELECT id_author, id FROM book_author WHERE id_book = $id ORDER BY id")->fetchAll(\PDO::FETCH_KEY_PAIR);
+            $before = $links();
+
+            $this->assertSame(self::ALL_ROLES, $save(array_reverse(self::ALL_ROLES)), 'Only the pages were changed');
+            $oneChanged = array_replace(self::ALL_ROLES, ['contact' => 4]);
+            $this->assertSame($oneChanged, $save($oneChanged), 'One role changed');
+            $this->assertSame($before, $links(), 'The links are the same rows');
+            $this->assertSame(['author' => 1, 'editor' => 4, 'new' => 2],
+                $save(['author' => 1, 'editor' => 4, 'new' => 2]), 'Two people removed, one added as coauthor');
+            $this->assertSame([], $save([]), 'All removed');
+        });
+    }
+
+    public function testChangedRoleIsLoggedWithTheOldAndTheNewRole(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            foreach ([self::ALL_ROLES, ['author' => 4] + self::ALL_ROLES] as $roles) {
+                [$code] = $this->saveBook($id, $title,
+                    ['selected-authors' => self::authorsField($people, $roles), 'version' => $this->bookVersion($title)]);
+                $this->assertSame(200, $code);
+            }
+            $stmt = self::$pdo->prepare("SELECT user_id, details FROM user_log WHERE action = 'change_author_role' AND details LIKE ?");
+            $stmt->execute(["Book ID: $id,%"]);
+            $this->assertEquals([['user_id' => self::$adminUserId,
+                'details' => "Book ID: $id, author ID: {$people['author']}, role: author -> editor"]], $stmt->fetchAll(\PDO::FETCH_ASSOC));
+        });
+    }
+
+    public function testMissingOrInvalidAuthorListIsRejectedAndNothingIsChanged(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $a = $people['author'];
+            $lists = ['missing' => null, 'array' => ["$a:1"], 'no role' => (string) $a, 'unknown role' => "$a:9", 'role 0' => "$a:0",
+                'text' => "$a:1,abc", 'empty item' => "$a:1,", 'negative' => "-$a:1", 'too long' => "$a:1,99999999999999999999:1",
+                'two roles for one person' => "$a:1,$a:4"];
+            foreach ($lists as $case => $list) {
+                $authors = $list === null ? [] : ['selected-authors' => $list];
+                [$code, $answer] = $this->saveBook($id, $title, $authors + ['version' => $this->bookVersion($title)]);
+                $this->assertSame(422, $code, $case);
+                $this->assertStringContainsString('Nothing was saved', $answer['error'] ?? '', $case);
+
+                [$code] = $this->post('books.php', [], $authors + ['ajax' => '1', 'add_book' => '1', 'title' => $title . '_added',
+                    'csrf_token' => self::$csrfToken], self::$adminSid);
+                $this->assertSame([422, 0], [$code, $this->countBooks($title . '_added')], "Add: $case");
+            }
+            $this->assertSame(self::ALL_ROLES, $this->rolesOf($id));
+            $this->assertEquals(100, self::$pdo->query("SELECT pages FROM book WHERE id = $id")->fetchColumn());
+        });
+    }
+
+    public function testNewBookGetsTheChosenRoles(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            [$code, , $body] = $this->post('books.php', [], ['ajax' => '1', 'add_book' => '1', 'title' => $title . '_added',
+                'selected-authors' => self::authorsField($people, ['new' => 4, 'author' => 1]), 'csrf_token' => self::$csrfToken], self::$adminSid);
+            $stmt = self::$pdo->prepare('SELECT id FROM book WHERE title = ?');
+            $stmt->execute([$title . '_added']);
+            $added = (int) $stmt->fetchColumn();
+            try {
+                $this->assertSame(200, $code, $body);
+                $this->assertSame(['author' => 1, 'new' => 4], $this->rolesOf($added));
+            } finally {
+                self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Added book ID: $added"]);
+                self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$added]);
+            }
+        });
+    }
+
+    public function testFormOpenedBeforeALaterChangeIsRejected(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $old = $this->bookVersion($title);
+            $all = self::authorsField($people, self::ALL_ROLES);
+            $remaining = ['author' => 1, 'coauthor' => 2, 'contact' => 3];
+
+            [$code] = $this->saveBook($id, $title, ['selected-authors' => self::authorsField($people, $remaining), 'version' => $old]);
+            $this->assertSame(200, $code, 'The first tab removes the editor');
+
+            foreach (['outdated' => ['version' => $old], 'missing' => [], 'array' => ['version' => [$old]]] as $case => $version) {
+                [$code, $answer] = $this->saveBook($id, $title, $version + ['selected-authors' => $all, 'pages' => '300']);
+                $this->assertSame(409, $code, $case);
+                $this->assertStringContainsString('Nothing was saved', $answer['error'] ?? '', $case);
+            }
+            $this->assertSame($remaining, $this->rolesOf($id), 'The editor did not come back');
+            $this->assertEquals(120, self::$pdo->query("SELECT pages FROM book WHERE id = $id")->fetchColumn());
+        });
+    }
+
+    public function testChangeOfARoleOrOfAnyBookFieldMakesANewVersion(): void
+    {
+        $this->withBookAndRoles(function (int $id, string $title, array $people) {
+            $seen = [$this->bookVersion($title)];
+            $status = self::$pdo->query('SELECT id FROM status LIMIT 1')->fetchColumn();
+            $format = self::$pdo->query('SELECT id FROM formating LIMIT 1')->fetchColumn();
+            foreach (['pages = 101', "note = 'x'", "date_start = '2026-01-01'", "date_finish = '2026-01-02'", 'invoice = 1',
+                "id_status = $status", "id_formating = $format", "title = CONCAT(title, '!')"] as $change) {
+                self::$pdo->exec("UPDATE book SET $change WHERE id = $id");
+                $seen[] = $this->bookVersion($title);
+            }
+            self::$pdo->exec("UPDATE book_author SET id_tip = 4 WHERE id_book = $id AND id_author = {$people['author']}");
+            $seen[] = $this->bookVersion($title);
+            $this->assertCount(10, array_unique($seen));
+        });
     }
 
     public function testFormOpenedByAnotherUserIsNotSaved(): void
@@ -724,7 +863,7 @@ class CheckApiTest extends TestCase
     public function testAjaxSaveReportsValidationAndTokenErrorsAsJson(): void
     {
         [$code, , $body] = $this->post('books.php', [],
-            ['ajax' => '1', 'add_book' => '1', 'title' => '', 'csrf_token' => self::$csrfToken], self::$adminSid);
+            ['ajax' => '1', 'add_book' => '1', 'title' => '', 'selected-authors' => '', 'csrf_token' => self::$csrfToken], self::$adminSid);
         $this->assertSame(422, $code);
         $this->assertNotEmpty(json_decode($body, true)['error'] ?? '');
 
