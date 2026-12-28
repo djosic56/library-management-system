@@ -673,6 +673,44 @@ class CheckApiTest extends TestCase
         }
     }
 
+    public function testEditingABookKeepsTheRolesOfItsAuthors(): void
+    {
+        $tag = 'tmp_roles_' . bin2hex(random_bytes(4));
+        $people = [];
+        foreach (['author', 'coauthor', 'contact', 'editor', 'new'] as $person) {
+            self::$pdo->prepare('INSERT INTO author (fname, name) VALUES (?, ?)')->execute([$tag, $person]);
+            $people[$person] = (int) self::$pdo->lastInsertId();
+        }
+        self::$pdo->prepare('INSERT INTO book (title) VALUES (?)')->execute([$tag]);
+        $id = (int) self::$pdo->lastInsertId();
+        foreach (['author' => 1, 'coauthor' => 2, 'contact' => 3, 'editor' => 4] as $person => $role) {
+            self::$pdo->prepare('INSERT INTO book_author (id_book, id_author, id_tip) VALUES (?, ?, ?)')
+                ->execute([$id, $people[$person], $role]);
+        }
+        $save = function (array $names) use ($id, $tag, $people) {
+            [$code, , $body] = $this->post('books.php', [], ['ajax' => '1', 'edit_book' => '1', 'id' => (string) $id,
+                'title' => $tag, 'pages' => '120', 'csrf_token' => self::$csrfToken,
+                'selected-authors' => implode(',', array_map(fn($name) => $people[$name], $names))], self::$adminSid);
+            $this->assertSame(200, $code, $body);
+            $stmt = self::$pdo->prepare('SELECT a.name, ba.id_tip FROM book_author ba JOIN author a ON a.id = ba.id_author
+                WHERE ba.id_book = ? ORDER BY a.name');
+            $stmt->execute([$id]);
+            return array_map('intval', $stmt->fetchAll(\PDO::FETCH_KEY_PAIR));
+        };
+        try {
+            $this->assertSame(['author' => 1, 'coauthor' => 2, 'contact' => 3, 'editor' => 4],
+                $save(['editor', 'author', 'contact', 'coauthor']), 'Only the pages were changed');
+            $this->assertSame(['author' => 1, 'contact' => 3, 'editor' => 4, 'new' => 1],
+                $save(['author', 'contact', 'editor', 'new']), 'One person removed, one added');
+            $this->assertSame(['editor' => 4], $save(['editor', 'editor']), 'The same person sent twice');
+            $this->assertSame([], $save([]), 'All removed');
+        } finally {
+            self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Edited book ID: $id"]);
+            self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$id]);
+            self::$pdo->prepare('DELETE FROM author WHERE fname = ?')->execute([$tag]);
+        }
+    }
+
     public function testFormOpenedByAnotherUserIsNotSaved(): void
     {
         $title = 'tmp_other_' . bin2hex(random_bytes(4));

@@ -58,9 +58,9 @@ interface BookRepositoryInterface extends RepositoryInterface
     public function addAuthor(int $bookId, int $authorId): bool;
 
     /**
-     * Remove all authors from book
+     * Remove one author from book
      */
-    public function removeAllAuthors(int $bookId): bool;
+    public function removeAuthor(int $bookId, int $authorId): bool;
 
     /**
      * Get books by status

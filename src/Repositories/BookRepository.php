@@ -243,12 +243,12 @@ class BookRepository extends Repository implements BookRepositoryInterface
     }
 
     /**
-     * Remove all authors from book
+     * Remove one author from book
      */
-    public function removeAllAuthors(int $bookId): bool
+    public function removeAuthor(int $bookId, int $authorId): bool
     {
-        $sql = "DELETE FROM book_author WHERE id_book = ?";
-        return $this->execute($sql, [$bookId]);
+        $sql = "DELETE FROM book_author WHERE id_book = ? AND id_author = ?";
+        return $this->execute($sql, [$bookId, $authorId]);
     }
 
     /**

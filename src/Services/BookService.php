@@ -233,12 +233,13 @@ class BookService implements BookServiceInterface
             // Update book
             $this->bookRepository->update($bookId, $bookData);
 
-            // Update authors
-            $this->bookRepository->removeAllAuthors($bookId);
-            if (!empty($authorIds)) {
-                foreach ($authorIds as $authorId) {
-                    $this->bookRepository->addAuthor($bookId, $authorId);
-                }
+            // Update authors: only the differences, so that everyone who stays keeps their role
+            $currentIds = array_map('intval', array_column($this->bookRepository->getBookAuthors($bookId), 'id'));
+            foreach (array_diff($currentIds, $authorIds) as $authorId) {
+                $this->bookRepository->removeAuthor($bookId, $authorId);
+            }
+            foreach (array_diff(array_unique($authorIds), $currentIds) as $authorId) {
+                $this->bookRepository->addAuthor($bookId, $authorId);
             }
 
             // Add history if status changed
