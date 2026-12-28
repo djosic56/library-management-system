@@ -443,6 +443,95 @@ class CheckApiTest extends TestCase
         $this->assertStringContainsString('Select Status', $admin);
     }
 
+    // ================= Author proofs (proof_api.php) =================
+
+    /** Runs $test with a temporary book and its author, and always removes them. */
+    private function withTrackedBook(callable $test): void
+    {
+        $name = 'tmp_proof_' . bin2hex(random_bytes(4));
+        self::$pdo->prepare("INSERT INTO author (fname, name, email) VALUES ('Ana', ?, 'ana@example.org')")->execute([$name]);
+        $author = (int) self::$pdo->lastInsertId();
+        self::$pdo->prepare('INSERT INTO book (title, pages, id_status) VALUES (?, 1, 3)')->execute([$title = $name . '_book']);
+        $book = (int) self::$pdo->lastInsertId();
+        try {
+            self::$pdo->prepare('INSERT INTO book_author (id_book, id_author, id_tip) VALUES (?, ?, 1)')->execute([$book, $author]);
+            $test($book, $author, $title);
+        } finally {
+            self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$book]);
+            self::$pdo->prepare('DELETE FROM author WHERE id = ?')->execute([$author]);
+        }
+    }
+
+    private function proofStart(int $book, int $author, string $date, array $change = []): array
+    {
+        return $change + ['book_id' => (string) $book, 'action' => 'start', 'version' => '3', 'round' => '2', 'contact' => (string) $author,
+            'date' => $date, 'method' => 'link', 'editor_ok' => '1', 'token' => '0', 'operation_id' => bin2hex(random_bytes(16)),
+            'form_user' => (string) self::$adminUserId, 'csrf_token' => self::$csrfToken];
+    }
+
+    public function testProofApiRefusesEveryoneWhoMayNotWrite(): void
+    {
+        $this->withTrackedBook(function (int $book, int $author) {
+            $user = (int) self::$pdo->query('SELECT id FROM users WHERE level = 2 ORDER BY id LIMIT 1')->fetchColumn();
+            $start = fn(array $change = []) => $this->proofStart($book, $author, date('Y-m-d'), $change);
+            [$code, $headers] = $this->get('proof_api.php', ['book_id' => $book], null);
+            $this->assertSame(401, $code);
+            $this->assertNoRedirectHeader($headers);
+            $this->assertSame(401, $this->post('proof_api.php', [], $start(), null)[0]);
+            $this->assertSame(403, $this->post('proof_api.php', [], $start(['csrf_token' => 'x']), self::$adminSid)[0]);
+            $this->assertSame(403, $this->post('proof_api.php', [], $start(['form_user' => (string) $user]), self::$nonAdminSid)[0]);
+            $this->assertSame(409, $this->post('proof_api.php', [], $start(['form_user' => '0']), self::$adminSid)[0]);
+            $this->assertSame(422, $this->post('proof_api.php', [], $start(['operation_id' => 'x']), self::$adminSid)[0]);
+            $this->assertSame(422, $this->get('proof_api.php', [], self::$adminSid)[0]);
+            $this->assertSame(404, $this->get('proof_api.php', ['book_id' => 999999999], self::$adminSid)[0]);
+
+            [$code, , $body] = $this->get('proof_api.php', ['book_id' => $book], self::$nonAdminSid);
+            $this->assertSame(200, $code);
+            $this->assertSame([], json_decode($body, true)['rounds']);
+        });
+    }
+
+    public function testProofApiRecordsAnActionAndReturnsTheStateWithAConflict(): void
+    {
+        $this->withTrackedBook(function (int $book, int $author) {
+            $post = $this->proofStart($book, $author, date('Y-m-d'));
+            foreach ([1, 2] as $attempt) {
+                [$code, , $body] = $this->post('proof_api.php', [], $post, self::$adminSid);
+                $this->assertSame(200, $code, $body);
+                $this->assertCount(1, json_decode($body, true)['events']);
+            }
+            [$code, , $body] = $this->post('proof_api.php', [], ['operation_id' => bin2hex(random_bytes(16))] + $post, self::$adminSid);
+            $this->assertSame(409, $code);
+            $this->assertSame('3', json_decode($body, true)['state']['rounds'][0]['version']);
+        });
+    }
+
+    public function testBooksListMarksAndFiltersDueReminders(): void
+    {
+        $this->withTrackedBook(function (int $book, int $author, string $title) {
+            $list = fn(array $query) => $this->get('books.php', $query, self::$adminSid)[2];
+            $this->assertStringNotContainsString('With author</span>', $list(['search_title' => $title]));
+
+            $this->post('proof_api.php', [], $this->proofStart($book, $author, date('Y-m-d')), self::$adminSid);
+            $this->assertStringContainsString('v3 With author', $list(['search_title' => $title]));
+            $this->assertStringNotContainsString($title, $list(['reminders' => '1']));
+
+            self::$pdo->prepare('UPDATE book_send s JOIN book_round r ON r.id = s.id_round SET s.sent_on = s.sent_on - INTERVAL 8 DAY WHERE r.id_book = ?')->execute([$book]);
+            $this->assertStringContainsString('v3 Remind author', $list(['search_title' => $title]));
+            $this->assertStringContainsString('Reminders to send:', $list([]));
+            $this->assertStringContainsString($title, $list(['reminders' => '1']));
+            $this->assertMatchesRegularExpression('/href="\?[^"]*sort_by=title[^"]*reminders=1/', $list(['reminders' => '1']), 'Sorting keeps the filter');
+            $csv = $this->get('export_books_csv.php', ['reminders' => '1'], self::$adminSid)[2];
+            $this->assertStringContainsString($title, $csv);
+            $all = $this->get('export_books_csv.php', [], self::$adminSid)[2];
+            $this->assertLessThan(substr_count($all, "\n"), substr_count($csv, "\n"), 'Only the due books are exported');
+
+
+            self::$pdo->prepare('UPDATE book SET id_status = 5 WHERE id = ?')->execute([$book]);
+            $this->assertStringNotContainsString($title, $list(['reminders' => '1']), 'Paused');
+        });
+    }
+
     public function testDeletingUserKeepsTheirLogAndRedirectsSoRefreshCannotResubmit(): void
     {
         $name = 'tmp_delete_' . bin2hex(random_bytes(4));

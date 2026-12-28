@@ -18,6 +18,10 @@ try {
 		$filter_status !== '' ? (int)$filter_status : null,
 		$filter_invoice !== '' ? (int)$filter_invoice : null
 	);
+	if (($_GET['reminders'] ?? '') === '1') {
+		$due_ids = getProofTrackingService()->dueBookIds();
+		$books = array_filter($books, fn($book) => in_array($book['id'], $due_ids));
+	}
 	
 	// Generate filename with timestamp
 	$filename = 'books_export_' . date('Y-m-d_H-i-s') . '.csv';

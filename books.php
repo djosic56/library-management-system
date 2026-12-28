@@ -104,6 +104,7 @@ $search_title = trim($_GET['search_title'] ?? '');
 $search_author = trim($_GET['search_author'] ?? '');
 $filter_status = trim($_GET['filter_status'] ?? '');
 $filter_invoice = trim($_GET['filter_invoice'] ?? '');
+$show_reminders = ($_GET['reminders'] ?? '') === '1'; // only books whose author should be reminded, on one page
 $page = filter_input(INPUT_GET, 'page', FILTER_VALIDATE_INT, ['options' => ['default' => 1, 'min_range' => 1]]) ?? 1;
 $sort_by = trim($_GET['sort_by'] ?? 'id');
 $sort_order = trim($_GET['sort_order'] ?? 'DESC');
@@ -111,9 +112,18 @@ $error = $_SESSION['flash_error'] ?? '';
 $success = $_SESSION['flash_success'] ?? '';
 unset($_SESSION['flash_error'], $_SESSION['flash_success']);
 
+// The list must work even if tracking does not
+$due_ids = [];
+$tracking = [];
 try {
-	$books = $bookService->getBooks($search_title, $search_author, $filter_status !== '' ? (int)$filter_status : null, $filter_invoice !== '' ? (int)$filter_invoice : null, $page, $sort_by, $sort_order);
-	$total_books = $bookService->getBooksCount($search_title, $search_author, $filter_status !== '' ? (int)$filter_status : null, $filter_invoice !== '' ? (int)$filter_invoice : null);
+	$due_ids = getProofTrackingService()->dueBookIds();
+} catch (Exception $e) {
+	error_log("Proof tracking error in books.php: " . $e->getMessage());
+}
+
+try {
+	$books = $show_reminders ? $bookService->getBooks(sortBy: $sort_by, sortOrder: $sort_order, limit: max(1, count($due_ids)), onlyIds: $due_ids) : $bookService->getBooks($search_title, $search_author, $filter_status !== '' ? (int)$filter_status : null, $filter_invoice !== '' ? (int)$filter_invoice : null, $page, $sort_by, $sort_order);
+	$total_books = $show_reminders ? count($books) : $bookService->getBooksCount($search_title, $search_author, $filter_status !== '' ? (int)$filter_status : null, $filter_invoice !== '' ? (int)$filter_invoice : null);
 	$statuses = get_statuses();
 	$formatings = get_formatings();
 	$author_roles = $bookService->getRoles();
@@ -132,13 +142,18 @@ try {
 		$book['authors'] = !empty($book['authors_list']) ? implode(', ', array_column($book['authors_list'], 'name')) : 'None';
 		$book['note'] = $book['note'] ?? '';
 	}
+	try {
+		$tracking = getProofTrackingService()->summaries($bookIds);
+	} catch (Exception $e) {
+		error_log("Proof tracking error in books.php: " . $e->getMessage());
+	}
 	unset($book); // IMPORTANT: Unset reference to avoid duplicate rows in subsequent foreach
 } catch (Exception $e) {
 	$error = "Database error occurred.";
 	error_log("Database error in books.php: " . $e->getMessage());
 }
 
-$total_pages = ceil($total_books / ITEMS_PER_PAGE);
+$total_pages = $show_reminders ? 1 : ceil($total_books / ITEMS_PER_PAGE);
 
 // Pagination range
 $max_pages_to_show = 5;
@@ -600,8 +615,16 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			<input type="hidden" name="sort_order" value="<?php echo htmlspecialchars($sort_order); ?>">
 		</form>
 		
+		<?php if ($show_reminders) { ?>
+			<div class="alert alert-info alert-keep">
+				Books whose author should be reminded: <?php echo count($books); ?>. <a href="books.php" class="alert-link">Show all books</a>
+			</div>
+		<?php } elseif ($due_ids) { ?>
+			<p><a href="books.php?reminders=1" class="btn btn-sm btn-warning"><i class="bi bi-alarm"></i> Reminders to send: <?php echo count($due_ids); ?></a></p>
+		<?php } ?>
+
 		<!-- Pagination -->
-		<nav aria-label="Page navigation" class="mb-3">
+		<nav aria-label="Page navigation" class="mb-3"<?php echo $show_reminders ? ' hidden' : ''; ?>>
 			<ul class="pagination pagination-sm flex-wrap">
 				<li class="page-item <?php if ($page <= 1) echo 'disabled'; ?>">
 					<a class="page-link" href="?search_title=<?php echo urlencode($search_title); ?>&search_author=<?php echo urlencode($search_author); ?>&filter_status=<?php echo urlencode($filter_status); ?>&filter_invoice=<?php echo urlencode($filter_invoice); ?>&sort_by=<?php echo urlencode($sort_by); ?>&sort_order=<?php echo urlencode($sort_order); ?>&page=1">First</a>
@@ -629,12 +652,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 				<thead class="table-dark">
 					<tr>
 						<th style="width: 60px">
-							<a class="text-white text-decoration-none" href="?search_title=<?php echo urlencode($search_title); ?>&search_author=<?php echo urlencode($search_author); ?>&filter_status=<?php echo urlencode($filter_status); ?>&filter_invoice=<?php echo urlencode($filter_invoice); ?>&sort_by=id&sort_order=<?php echo $sort_by === 'id' ? $next_sort_order_id : 'ASC'; ?>&page=1">
+							<a class="text-white text-decoration-none" href="?search_title=<?php echo urlencode($search_title); ?>&search_author=<?php echo urlencode($search_author); ?>&filter_status=<?php echo urlencode($filter_status); ?>&filter_invoice=<?php echo urlencode($filter_invoice); ?>&sort_by=id&sort_order=<?php echo $sort_by === 'id' ? $next_sort_order_id : 'ASC'; ?>&page=1<?php echo $show_reminders ? '&reminders=1' : ''; ?>">
 								ID <?php echo $sort_by === 'id' ? ($sort_order === 'ASC' ? '↑' : '↓') : ''; ?>
 							</a>
 						</th>
 						<th>
-							<a class="text-white text-decoration-none" href="?search_title=<?php echo urlencode($search_title); ?>&search_author=<?php echo urlencode($search_author); ?>&filter_status=<?php echo urlencode($filter_status); ?>&filter_invoice=<?php echo urlencode($filter_invoice); ?>&sort_by=title&sort_order=<?php echo $sort_by === 'title' ? $next_sort_order_title : 'ASC'; ?>&page=1">
+							<a class="text-white text-decoration-none" href="?search_title=<?php echo urlencode($search_title); ?>&search_author=<?php echo urlencode($search_author); ?>&filter_status=<?php echo urlencode($filter_status); ?>&filter_invoice=<?php echo urlencode($filter_invoice); ?>&sort_by=title&sort_order=<?php echo $sort_by === 'title' ? $next_sort_order_title : 'ASC'; ?>&page=1<?php echo $show_reminders ? '&reminders=1' : ''; ?>">
 								Title <?php echo $sort_by === 'title' ? ($sort_order === 'ASC' ? '↑' : '↓') : ''; ?>
 							</a>
 						</th>
@@ -693,7 +716,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 							<td data-label="Pages"><?php echo ($book['pages'] ?? '') !== '' ? $book['pages'] : '-'; ?></td>
 							<td data-label="Start"><?php echo $book['date_start'] ?: '-'; ?></td>
 							<td data-label="Finish"><?php echo $book['date_finish'] ?: '-'; ?></td>
-							<td data-label="Status"><?php echo htmlspecialchars($book['status_name'] ?? '-'); ?></td>
+							<td data-label="Status">
+								<?php echo htmlspecialchars($book['status_name'] ?? '-'); ?>
+								<?php if ($round = $tracking[$book['id']] ?? null) {
+									[$badge, $label] = match (true) {
+										$round['due'] => ['bg-warning text-dark', 'Remind author'],
+										$round['open'] => ['bg-info text-dark', 'With author'],
+										default => ['bg-secondary', ['corrections' => 'Corrections in', 'approved' => 'Approved'][$round['outcome']] ?? 'Cancelled'],
+									}; ?>
+									<span class="badge <?php echo $badge; ?>">v<?php echo htmlspecialchars($round['version']); ?> <?php echo $label; ?></span>
+								<?php } ?>
+							</td>
 							<td data-label="Format"><?php echo htmlspecialchars($book['format_shortname'] ?? '-'); ?></td>
 							<td data-label="Invoice">
 								<?php if ($book['invoice']) { ?>
@@ -708,6 +741,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 										data-book-title="<?php echo htmlspecialchars($book['title']); ?>"
 										title="View History" aria-label="View History">
 									<i class="bi bi-clock-history"></i>
+								</button>
+								<button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal" data-bs-target="#proofModal"
+										data-book-id="<?php echo $book['id']; ?>"
+										title="Author proofs" aria-label="Author proofs">
+									<i class="bi bi-send"></i>
 								</button>
 								<button type="button" class="btn btn-sm <?php echo is_admin() ? 'btn-primary' : 'btn-outline-primary'; ?>" data-bs-toggle="modal" data-bs-target="#editBookModal"
 										data-id="<?php echo $book['id']; ?>"
@@ -992,6 +1030,22 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 		</div>
 	</div>
 
+	<!-- Author proofs: filled by js/proof_tracking.js -->
+	<div class="modal fade" id="proofModal" tabindex="-1" aria-labelledby="proof-modal-title" data-admin="<?php echo is_admin() ? '1' : '0'; ?>">
+		<div class="modal-dialog modal-lg modal-dialog-scrollable">
+			<div class="modal-content">
+				<div class="modal-header bg-success text-white">
+					<h5 class="modal-title" id="proof-modal-title"><i class="bi bi-send"></i> Author proofs</h5>
+					<button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+				</div>
+				<div class="modal-body"></div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+				</div>
+			</div>
+		</div>
+	</div>
+
 	<!-- History Modal -->
 	<div class="modal fade" id="historyModal" tabindex="-1">
 		<div class="modal-dialog modal-lg">
@@ -1023,6 +1077,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 	<script src="https://code.jquery.com/ui/1.12.1/jquery-ui.min.js"></script>
 	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 	<script src="js/book_forms.js?v=<?php echo filemtime(__DIR__ . '/js/book_forms.js'); ?>"></script>
+	<script src="js/proof_tracking.js?v=<?php echo filemtime(__DIR__ . '/js/proof_tracking.js'); ?>"></script>
 	<script>
 	$(document).ready(function() {
 		// Auto-dismiss alerts
@@ -1377,6 +1432,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 			if (filterStatus) params.push('filter_status=' + encodeURIComponent(filterStatus));
 			if (filterInvoice !== '') params.push('filter_invoice=' + encodeURIComponent(filterInvoice));
 			
+			if (<?php echo $show_reminders ? 'true' : 'false'; ?>) params.push('reminders=1');
+
 			exportUrl += params.join('&');
 			
 			console.log('Exporting CSV with URL:', exportUrl);

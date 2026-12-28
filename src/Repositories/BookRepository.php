@@ -63,6 +63,7 @@ class BookRepository extends Repository implements BookRepositoryInterface
 
     /**
      * Get books with filters and pagination
+     * @param int[]|null $onlyIds leave out all other books
      */
     public function getBooks(
         ?string $searchTitle = null,
@@ -72,7 +73,8 @@ class BookRepository extends Repository implements BookRepositoryInterface
         int $page = 1,
         string $sortBy = 'id',
         string $sortOrder = 'DESC',
-        int $limit = 20
+        int $limit = 20,
+        ?array $onlyIds = null
     ): array {
         $offset = ($page - 1) * $limit;
         $params = [];
@@ -90,6 +92,9 @@ class BookRepository extends Repository implements BookRepositoryInterface
                 WHERE 1=1";
 
         $this->applyFilters($sql, $params, $searchTitle, $searchAuthor, $filterStatus, $filterInvoice);
+        if ($onlyIds !== null) {
+            $sql .= $onlyIds ? ' AND b.id IN (' . implode(',', array_map('intval', $onlyIds)) . ')' : ' AND 1=0';
+        }
 
         $sql .= " GROUP BY b.id";
 

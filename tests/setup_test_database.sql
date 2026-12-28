@@ -145,6 +145,8 @@ INSERT INTO `formating` (`id`, `name`, `shortname`) VALUES
 (3, 'Mobi', 'mobi')
 ON DUPLICATE KEY UPDATE name=VALUES(name), shortname=VALUES(shortname);
 
+-- Zatim i tablice praćenja: php tests/apply_sql.php migrations/2026_12_28_create_proof_tracking.sql
+
 -- Grant permissions (adjust as needed for your test user)
 -- GRANT ALL PRIVILEGES ON jsistem_ap_test.* TO 'jsistem_apuser'@'localhost';
 -- FLUSH PRIVILEGES;

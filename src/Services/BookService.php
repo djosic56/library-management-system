@@ -39,7 +39,8 @@ class BookService implements BookServiceInterface
         int $page = 1,
         string $sortBy = 'id',
         string $sortOrder = 'DESC',
-        int $limit = 20
+        int $limit = 20,
+        ?array $onlyIds = null
     ): array {
         return $this->bookRepository->getBooks(
             $searchTitle,
@@ -49,7 +50,8 @@ class BookService implements BookServiceInterface
             $page,
             $sortBy,
             $sortOrder,
-            $limit
+            $limit,
+            $onlyIds
         );
     }
 

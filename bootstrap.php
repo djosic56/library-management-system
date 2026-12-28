@@ -59,6 +59,16 @@ function getBookService(): BookService
 }
 
 /**
+ * Get ProofTrackingService instance
+ */
+function getProofTrackingService(): \App\Services\ProofTrackingService
+{
+    static $proofTrackingService = null;
+
+    return $proofTrackingService ??= new \App\Services\ProofTrackingService(getDatabase());
+}
+
+/**
  * Get AuthorService instance
  */
 function getAuthorService(): AuthorService

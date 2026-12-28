@@ -19,7 +19,8 @@ interface BookRepositoryInterface extends RepositoryInterface
         int $page = 1,
         string $sortBy = 'id',
         string $sortOrder = 'DESC',
-        int $limit = 20
+        int $limit = 20,
+        ?array $onlyIds = null
     ): array;
 
     /**

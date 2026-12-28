@@ -105,6 +105,12 @@ Database connection is configured in `config.php`:
 - **export_books_csv.php** - CSV export for books
 - **get_book_history.php** - Retrieve book status history
 
+### Author proofs (tracking of PDF versions sent to authors)
+
+- **proof_api.php** + **js/proof_tracking.js** - "Author proofs" popup in books.php; records by hand, never sends mail
+- **src/Services/ProofRules.php** - reminder deadlines (no database); **ProofTrackingService.php** - rounds and events
+- Tables `book_round`, `book_send`, `book_event`: apply `migrations/2026_12_28_create_proof_tracking.sql` before deploying the code
+
 ## Key Functions (functions.php)
 
 ### Authentication & Authorization
