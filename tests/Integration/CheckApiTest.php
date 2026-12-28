@@ -639,6 +639,40 @@ class CheckApiTest extends TestCase
         }
     }
 
+    public function testChangedFormWithAnAlreadyUsedTokenIsAConflictAndNotAFalseSuccess(): void
+    {
+        $title = 'tmp_conflict_' . bin2hex(random_bytes(4));
+        self::$pdo->prepare('INSERT INTO book (title, note) VALUES (?, ?)')->execute([$title, 'old']);
+        $id = (int) self::$pdo->lastInsertId();
+        $form = ['ajax' => '1', 'edit_book' => '1', 'id' => (string) $id, 'title' => $title, 'note' => 'first',
+            'form_token' => bin2hex(random_bytes(8)), 'csrf_token' => self::$csrfToken];
+        $note = function () use ($id) {
+            $stmt = self::$pdo->prepare('SELECT note FROM book WHERE id = ?');
+            $stmt->execute([$id]);
+            return $stmt->fetchColumn();
+        };
+        try {
+            [$code] = $this->post('books.php', [], $form, self::$adminSid);
+            $this->assertSame([200, 'first'], [$code, $note()]);
+
+            [$code, , $body] = $this->post('books.php', [], ['note' => 'second'] + $form, self::$adminSid);
+            $answer = json_decode($body, true);
+            $this->assertSame(409, $code, $body);
+            $this->assertTrue($answer['conflict'] ?? null);
+            $this->assertStringContainsString('not saved', $answer['error'] ?? '');
+            $this->assertSame('first', $note());
+
+            [$code] = $this->post('books.php', [], $form, self::$adminSid);
+            $this->assertSame(200, $code, 'The same content again is only a repeated Save');
+
+            [$code] = $this->post('books.php', [], ['note' => 'second', 'form_token' => bin2hex(random_bytes(8))] + $form, self::$adminSid);
+            $this->assertSame([200, 'second'], [$code, $note()]);
+        } finally {
+            self::$pdo->prepare('DELETE FROM user_log WHERE details = ?')->execute(["Edited book ID: $id"]);
+            self::$pdo->prepare('DELETE FROM book WHERE id = ?')->execute([$id]);
+        }
+    }
+
     public function testFormOpenedByAnotherUserIsNotSaved(): void
     {
         $title = 'tmp_other_' . bin2hex(random_bytes(4));

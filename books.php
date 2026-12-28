@@ -25,6 +25,12 @@ if (isset($_GET['session_check'])) {
 	books_json(200, ['csrf_token' => generate_csrf_token(), 'user_id' => (int)$_SESSION['user_id']]);
 }
 
+/** What the form asks for, without the fields that differ on every attempt. */
+function books_form_hash(): string
+{
+	return hash('sha256', serialize(array_diff_key($_POST, array_flip(['ajax', 'csrf_token', 'form_token', 'form_user']))));
+}
+
 /** After a successful change: redirect, or tell js/book_forms.js where to go. */
 function books_done(string $url): never
 {
@@ -36,7 +42,7 @@ function books_done(string $url): never
 	// Remember the form, so that a repeated Save after a lost answer does not add it twice
 	$token = $_POST['form_token'] ?? '';
 	if (is_string($token) && $token !== '') {
-		$_SESSION['saved_forms'] = array_slice(($_SESSION['saved_forms'] ?? []) + [$token => $url], -20, null, true);
+		$_SESSION['saved_forms'] = array_slice(($_SESSION['saved_forms'] ?? []) + [$token => ['url' => $url, 'hash' => books_form_hash()]], -20, null, true);
 	}
 	books_json(200, ['redirect' => $url]);
 }
@@ -129,7 +135,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 		}
 		$form_token = $_POST['form_token'] ?? '';
 		if (is_string($form_token) && isset($_SESSION['saved_forms'][$form_token])) {
-			books_json(200, ['redirect' => $_SESSION['saved_forms'][$form_token]]);
+			$saved = $_SESSION['saved_forms'][$form_token];
+			if ($saved['hash'] === books_form_hash()) {
+				books_json(200, ['redirect' => $saved['url']]);
+			}
+			// The first Save went through, its answer was lost, and the form was changed since
+			books_json(409, ['conflict' => true, 'error' => isset($_POST['add_book'])
+				? 'This book was already added, but your later changes were not saved. Copy them, close this form, reload the page and edit the book.'
+				: 'Your previous Save went through, but the changes you made after it were not saved. Click Save again to save them.']);
 		}
 	}
 	verify_csrf();

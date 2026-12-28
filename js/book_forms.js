@@ -12,9 +12,17 @@
 		return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 	}
 
-	// The message goes into the popup that holds the form, or to the top of the page for the row buttons
+	// The popup that is open now, and a number that changes each time a popup opens
+	let openModal = null;
+	let opened = 0;
+	// An earlier save finished while another popup was open, so the list still shows old data
+	let staleList = false;
+
 	function showMessage(form, text, withLogin) {
-		const place = form.querySelector('.modal-body') || main;
+		showIn(form.querySelector('.modal-body') || main, text, withLogin);
+	}
+
+	function showIn(place, text, withLogin) {
 		let box = place.querySelector(':scope > .form-message');
 		if (!box) {
 			box = document.createElement('div');
@@ -40,7 +48,7 @@
 		try { return await response.json(); } catch (e) { return null; }
 	}
 
-	async function save(form) {
+	async function save(body) {
 		// A new login has a new CSRF token, so always ask for the current one
 		const check = await fetch('books.php?session_check=1', { cache: 'no-store' });
 		if (check.status === 401) return { expired: true };
@@ -49,19 +57,45 @@
 		if (String(session.user_id) !== formUser) {
 			return { error: 'You are now logged in as another user. Nothing was saved.' };
 		}
-
-		form.dataset.formToken = form.dataset.formToken || newToken();
-		const body = new FormData(form);
-		body.set('ajax', '1');
 		body.set('csrf_token', session.csrf_token);
-		body.set('form_user', formUser);
-		body.set('form_token', form.dataset.formToken);
 
 		const response = await fetch(window.location.href.split('#')[0], { method: 'POST', body: body });
 		if (response.status === 401) return { expired: true };
 		const data = await readJson(response);
 		if (response.ok && data && data.redirect) return { redirect: data.redirect };
-		return { error: (data && data.error) || 'Server error. Please check whether the change was saved.' };
+		return {
+			error: (data && data.error) || 'Server error. Please check whether the change was saved.',
+			conflict: Boolean(data && data.conflict),
+		};
+	}
+
+	function setBusy(form, busy) {
+		const button = form.querySelector('[type="submit"]');
+		if (button) button.disabled = busy;
+		// Anything typed after Save would not be part of it
+		const body = form.querySelector('.modal-body');
+		if (body) body.inert = busy;
+	}
+
+	// Another popup was opened before the save ended: report it there and leave that form alone
+	function reportEarlierSave(body, result) {
+		const name = body.get('title') ? '"' + body.get('title') + '"' : 'The earlier change';
+		const place = (openModal && openModal.querySelector('.modal-body')) || main;
+		if (!result.redirect) {
+			const text = result.expired ? 'Your session has expired. Nothing was saved.' : result.error;
+			showIn(place, name + ': ' + text, result.expired);
+			return;
+		}
+		if (!openModal) {
+			window.location.href = result.redirect;
+			return;
+		}
+		staleList = true;
+		const idField = openModal.querySelector('form [name="id"]');
+		const sameBook = body.has('id') && idField && idField.value === body.get('id');
+		showIn(place, name + ' was saved. ' + (sameBook
+			? 'This form still shows the old data, so close it and open the book again.'
+			: 'The list will refresh when you close this form.'), false);
 	}
 
 	document.addEventListener('submit', async function(event) {
@@ -70,31 +104,62 @@
 		if (event.defaultPrevented || (form.getAttribute('method') || '').toUpperCase() !== 'POST') return;
 		event.preventDefault();
 		if (form.dataset.saving) return;
-		form.dataset.saving = '1';
-		const button = form.querySelector('[type="submit"]');
-		if (button) button.disabled = true;
 
+		// Copy everything now: the same popup can show another book before the server answers
+		const token = form.dataset.formToken = form.dataset.formToken || newToken();
+		const attempt = form.dataset.saving = newToken();
+		const openedAtSubmit = opened;
+		const body = new FormData(form);
+		body.set('ajax', '1');
+		body.set('form_user', formUser);
+		body.set('form_token', token);
+		setBusy(form, true);
+
+		let result;
 		try {
-			const result = await save(form);
-			if (result.redirect) {
-				window.location.href = result.redirect;
-				return;
-			}
-			if (result.expired) {
-				showMessage(form, 'Your session has expired. Nothing was saved, and what you typed is still here.', true);
-			} else {
-				showMessage(form, result.error, false);
-			}
+			result = await save(body);
 		} catch (e) {
-			showMessage(form, 'No connection to the server. What you typed is still here; please try again.', false);
+			result = { offline: true, error: 'No connection to the server. Please check whether the change was saved.' };
 		}
-		delete form.dataset.saving;
-		if (button) button.disabled = false;
+
+		const sameOpening = opened === openedAtSubmit;
+		if (!(sameOpening && result.redirect) && form.dataset.saving === attempt) {
+			delete form.dataset.saving;
+			setBusy(form, false);
+		}
+		// An edit may be sent again as a new change; a new book may not, or it would be added twice
+		if (result.conflict && body.has('edit_book') && form.dataset.formToken === token) {
+			delete form.dataset.formToken;
+		}
+
+		if (!sameOpening) {
+			reportEarlierSave(body, result);
+		} else if (result.redirect) {
+			window.location.href = result.redirect;
+		} else if (result.expired) {
+			showMessage(form, 'Your session has expired. Nothing was saved, and what you typed is still here.', true);
+		} else if (result.offline) {
+			showMessage(form, 'No connection to the server. What you typed is still here; please try again.', false);
+		} else {
+			showMessage(form, result.error, false);
+		}
 	});
 
 	// Opening a popup again starts a new form
 	document.addEventListener('show.bs.modal', function(event) {
-		event.target.querySelectorAll('form').forEach(function(form) { delete form.dataset.formToken; });
+		opened++;
+		openModal = event.target;
+		event.target.querySelectorAll('form').forEach(function(form) {
+			delete form.dataset.formToken;
+			delete form.dataset.saving;
+			setBusy(form, false);
+		});
 		event.target.querySelectorAll('.form-message').forEach(function(box) { box.remove(); });
+	});
+
+	document.addEventListener('hidden.bs.modal', function(event) {
+		if (openModal !== event.target) return;
+		openModal = null;
+		if (staleList) window.location.reload();
 	});
 })();
